@@ -3480,6 +3480,561 @@ describe('Lenz node - Review', () => {
 		]);
 	});
 
+	describe('reviewOptions.context', () => {
+		const acceptReview: Responder = (options) =>
+			options.method === 'POST' ? { review_id: 'rev_ctx', status: 'queued' } : completedReview('clean');
+
+		it('trims and attaches context to POST /review and differentiates Idempotency-Key', async () => {
+			const withoutCtx = await runNode(
+				{ operation: 'reviewDraft', draft: 'Revenue grew 12%.', waitForCompletion: false },
+				acceptReview,
+			);
+			const withCtxA = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Revenue grew 12%.',
+					waitForCompletion: false,
+					reviewOptions: { context: '  Acme Corp Q4 2025 Report  ' },
+				},
+				acceptReview,
+			);
+			const withCtxB = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Revenue grew 12%.',
+					waitForCompletion: false,
+					reviewOptions: { context: 'Beta Corp Q4 2025 Report' },
+				},
+				acceptReview,
+			);
+
+			expect(withoutCtx.calls[0].body).not.toHaveProperty('context');
+			expect((withCtxA.calls[0].body as IDataObject).context).toBe('Acme Corp Q4 2025 Report');
+			expect((withCtxB.calls[0].body as IDataObject).context).toBe('Beta Corp Q4 2025 Report');
+
+			const keyNone = (withoutCtx.calls[0].headers as IDataObject)['Idempotency-Key'];
+			const keyA = (withCtxA.calls[0].headers as IDataObject)['Idempotency-Key'];
+			const keyB = (withCtxB.calls[0].headers as IDataObject)['Idempotency-Key'];
+			expect(keyA).not.toBe(keyNone);
+			expect(keyB).not.toBe(keyA);
+		});
+
+		it.each([undefined, '', '   \n\t  ', null])(
+			'omits context when blank or absent (%p) and preserves Idempotency-Key',
+			async (context) => {
+				const baseline = await runNode(
+					{ operation: 'reviewDraft', draft: 'Revenue grew 12%.', waitForCompletion: false },
+					acceptReview,
+				);
+				const run = await runNode(
+					{
+						operation: 'reviewDraft',
+						draft: 'Revenue grew 12%.',
+						waitForCompletion: false,
+						reviewOptions: context === undefined ? {} : { context },
+					},
+					acceptReview,
+				);
+
+				expect(run.calls[0].body).not.toHaveProperty('context');
+				expect((run.calls[0].headers as IDataObject)['Idempotency-Key']).toBe(
+					(baseline.calls[0].headers as IDataObject)['Idempotency-Key'],
+				);
+			},
+		);
+
+		it('accepts exactly 1,500 Unicode code points (including astral emoji)', async () => {
+			const exactEmoji = '😀'.repeat(1500);
+			expect(exactEmoji.length).toBe(3000);
+			const { calls } = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'It launched last year.',
+					waitForCompletion: false,
+					reviewOptions: { context: ` ${exactEmoji} ` },
+				},
+				acceptReview,
+			);
+			expect((calls[0].body as IDataObject).context).toBe(exactEmoji);
+		});
+
+		it.each([
+			['ASCII 1,501 chars', 'a'.repeat(1501), '1501'],
+			['emoji 1,501 code points', '😀'.repeat(1501), '1501'],
+		])('rejects context exceeding 1,500 code points (%s) before calling the API', async (_label, context, count) => {
+			const ctx = createContext(
+				{ operation: 'reviewDraft', draft: 'It launched last year.', reviewOptions: { context } },
+				noCall,
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(
+				new RegExp(`Context can be at most 1500 characters, got ${count}`),
+			);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['number', 42, /Context must be text.*number/],
+			['boolean', true, /Context must be text.*boolean/],
+			['array', ['title'], /Context must be text.*a list/],
+			['object', { title: 'x' }, /Context must be text.*object/],
+		])('rejects non-string context expression (%s) before calling the API', async (_label, context, pattern) => {
+			const ctx = createContext(
+				{ operation: 'reviewDraft', draft: 'It launched last year.', reviewOptions: { context } },
+				noCall,
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(pattern);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it('rejects binary upload with non-empty context BEFORE uploading to /review/file', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 binary-context-test');
+			const ctx = createContext(
+				{
+					operation: 'reviewDraft',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					waitForCompletion: false,
+					reviewOptions: { context: 'Background title' },
+				},
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(
+				/Context is only supported for text reviews, not uploaded files/,
+			);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it('allows binary upload when context is blank whitespace and sends no context field', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 binary-blank-context');
+			let captured: IHttpRequestOptions | undefined;
+			await runNode(
+				{
+					operation: 'reviewDraft',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					waitForCompletion: false,
+					reviewOptions: { context: '   ' },
+				},
+				(options) => {
+					captured = options;
+					return { review_id: 'rev_bin_ok', status: 'queued' };
+				},
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			expect(captured?.url).toBe('/review/file');
+			expect((captured!.body as Buffer).toString('utf8')).not.toContain('name="context"');
+		});
+	});
+
+	describe('reviewOptions.excludeSources', () => {
+		it('forwards parsed exclude_sources in JSON body, omits when blank, and preserves Idempotency-Key parity', async () => {
+			const captured: Array<{ body: IDataObject; key: string }> = [];
+			const run = (reviewOptions: IDataObject) =>
+				runNode(
+					{
+						operation: 'reviewDraft',
+						draft: 'Revenue grew 12% in Q4.',
+						waitForCompletion: false,
+						reviewOptions,
+					},
+					(options) => {
+						captured.push({
+							body: options.body as IDataObject,
+							key: String((options.headers as IDataObject)?.['Idempotency-Key'] ?? ''),
+						});
+						return { review_id: 'rev_excl', status: 'queued' };
+					},
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+
+			await run({});
+			await run({ excludeSources: '  , ,  ' });
+			await run({ excludeSources: ' acme.com, https://example.com/self, 10.1038/nature12373 ' });
+			await run({ excludeSources: 'other.org' });
+
+			expect(captured).toHaveLength(4);
+			expect(captured[0].body).not.toHaveProperty('exclude_sources');
+			expect(captured[1].body).not.toHaveProperty('exclude_sources');
+			expect(captured[2].body.exclude_sources).toEqual([
+				'acme.com',
+				'https://example.com/self',
+				'10.1038/nature12373',
+			]);
+			expect(captured[3].body.exclude_sources).toEqual(['other.org']);
+
+			expect(captured[1].key).toBe(captured[0].key);
+			expect(captured[2].key).not.toBe(captured[0].key);
+			expect(captured[3].key).not.toBe(captured[2].key);
+		});
+
+		it('preserves literal commas inside excluded source URLs (multiline, quoted, and unquoted)', async () => {
+			const captured: Array<string[]> = [];
+			const run = (excludeSources: string) =>
+				runNode(
+					{
+						operation: 'reviewDraft',
+						draft: 'Paris, Texas was released in 1984.',
+						waitForCompletion: false,
+						reviewOptions: { excludeSources },
+					},
+					(options) => {
+						captured.push((options.body as IDataObject).exclude_sources as string[]);
+						return { review_id: 'rev_comma', status: 'queued' };
+					},
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+
+			// Multiline: splits on newlines only, keeping literal commas intact.
+			await run('https://en.wikipedia.org/wiki/Paris,_Texas\nexample.com');
+			// Single-line double-quoted entry with commas.
+			await run('"https://en.wikipedia.org/wiki/Paris,_Texas", example.com');
+			// Single-line unquoted URL with literal comma + comma-space separator.
+			await run('https://en.wikipedia.org/wiki/Paris,_Texas, example.com');
+			// Single-line lone unquoted URL with literal comma.
+			await run('https://en.wikipedia.org/wiki/Paris,_Texas');
+
+			expect(captured).toEqual([
+				['https://en.wikipedia.org/wiki/Paris,_Texas', 'example.com'],
+				['https://en.wikipedia.org/wiki/Paris,_Texas', 'example.com'],
+				['https://en.wikipedia.org/wiki/Paris,_Texas', 'example.com'],
+				['https://en.wikipedia.org/wiki/Paris,_Texas'],
+			]);
+		});
+
+		it('forwards JSON-encoded exclude_sources on binary /review/file and omits when blank', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 binary-exclude-test');
+			const captured: Array<{ bodyText: string; key: string; url?: string }> = [];
+			const run = (reviewOptions: IDataObject) =>
+				runNode(
+					{
+						operation: 'reviewDraft',
+						inputSource: 'binary',
+						binaryPropertyName: 'file',
+						waitForCompletion: false,
+						reviewOptions,
+					},
+					(options) => {
+						captured.push({
+							url: options.url,
+							bodyText: (options.body as Buffer).toString('utf8'),
+							key: String((options.headers as IDataObject)?.['Idempotency-Key'] ?? ''),
+						});
+						return { review_id: 'rev_bin_excl', status: 'queued' };
+					},
+					false,
+					1,
+					{ typeVersion: 2 },
+					[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+				);
+
+			await run({});
+			await run({ excludeSources: '  \n  \r\n ' });
+			await run({ excludeSources: 'acme.com\nhttps://example.com/self' });
+
+			expect(captured).toHaveLength(3);
+			for (const c of captured) expect(c.url).toBe('/review/file');
+			expect(captured[0].bodyText).not.toContain('name="exclude_sources"');
+			expect(captured[1].bodyText).not.toContain('name="exclude_sources"');
+			expect(captured[1].key).toBe(captured[0].key);
+			expect(captured[2].bodyText).toContain('name="exclude_sources"');
+			expect(captured[2].bodyText).toContain('["acme.com","https://example.com/self"]');
+			expect(captured[2].key).not.toBe(captured[0].key);
+		});
+
+		it('accepts 20 entries and rejects >20 entries or non-string expressions before any HTTP call', async () => {
+			const twenty = Array.from({ length: 20 }, (_, i) => `ex${i}.com`).join(', ');
+			const ok = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Draft text.',
+					waitForCompletion: false,
+					reviewOptions: { excludeSources: twenty },
+				},
+				() => ({ review_id: 'rev_20', status: 'queued' }),
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			expect((ok.calls[0].body as IDataObject).exclude_sources).toHaveLength(20);
+
+			const twentyOne = Array.from({ length: 21 }, (_, i) => `ex${i}.com`).join('\n');
+			const overText = createContext(
+				{
+					operation: 'reviewDraft',
+					draft: 'Draft text.',
+					waitForCompletion: false,
+					reviewOptions: { excludeSources: twentyOne },
+				},
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			await expect(new Lenz().execute.call(overText.ctx)).rejects.toThrow(
+				/Exclude Sources can hold at most 20 entries, got 21/,
+			);
+			expect(overText.httpMock).not.toHaveBeenCalled();
+
+			const overBinary = createContext(
+				{
+					operation: 'reviewDraft',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					waitForCompletion: false,
+					reviewOptions: { excludeSources: twentyOne },
+				},
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: Buffer.from('%PDF-1.4 x'), fileName: 'a.pdf', mimeType: 'application/pdf' } }],
+			);
+			await expect(new Lenz().execute.call(overBinary.ctx)).rejects.toThrow(
+				/Exclude Sources can hold at most 20 entries, got 21/,
+			);
+			expect(overBinary.httpMock).not.toHaveBeenCalled();
+
+			for (const [bad, label] of [
+				[['acme.com'], 'a list'],
+				[{ domain: 'acme.com' }, 'object'],
+				[42, 'number'],
+			] as const) {
+				const badCtx = createContext(
+					{
+						operation: 'reviewDraft',
+						draft: 'Draft text.',
+						waitForCompletion: false,
+						reviewOptions: { excludeSources: bad },
+					},
+					noCall,
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+				await expect(new Lenz().execute.call(badCtx.ctx)).rejects.toThrow(
+					new RegExp(`Exclude Sources must be text, but the expression returned ${label}`),
+				);
+				expect(badCtx.httpMock).not.toHaveBeenCalled();
+			}
+		});
+
+		it('leaves v1 reviewDraft untouched (ignores reviewOptions.excludeSources)', async () => {
+			let captured: IDataObject | undefined;
+			await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Legacy v1 draft.',
+					waitForCompletion: false,
+					reviewOptions: { excludeSources: 'acme.com' },
+				},
+				(options) => {
+					captured = options.body as IDataObject;
+					return { review_id: 'rev_v1', status: 'queued' };
+				},
+				false,
+				1,
+				{ typeVersion: 1.4 },
+			);
+			expect(captured).toBeDefined();
+			expect(captured).not.toHaveProperty('exclude_sources');
+		});
+	});
+
+	describe('v2 extract context', () => {
+		it('forwards trimmed context on text /extract, omits when blank, and preserves Idempotency-Key parity', async () => {
+			const captured: Array<{ body: IDataObject; key: string }> = [];
+			const run = (context?: unknown) =>
+				runNode(
+					{
+						operation: 'extract',
+						text: 'It grew 12% in Q4.',
+						...(context !== undefined ? { context } : {}),
+					},
+					(options) => {
+						captured.push({
+							body: options.body as IDataObject,
+							key: String((options.headers as IDataObject)?.['Idempotency-Key'] ?? ''),
+						});
+						return {
+							status: 'ready',
+							statements: [{ statement: 'Acme Corp grew 12% in Q4.', positions: null }],
+						};
+					},
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+
+			await run(undefined);
+			await run('   \n\t  ');
+			await run('  Acme Corp Q4 2025 Earnings  ');
+			await run('Beta Corp Q4 2025 Earnings');
+
+			expect(captured).toHaveLength(4);
+			expect(captured[0].body).not.toHaveProperty('context');
+			expect(captured[1].body).not.toHaveProperty('context');
+			expect(captured[2].body.context).toBe('Acme Corp Q4 2025 Earnings');
+			expect(captured[3].body.context).toBe('Beta Corp Q4 2025 Earnings');
+
+			expect(captured[1].key).toBe(captured[0].key);
+			expect(captured[2].key).not.toBe(captured[0].key);
+			expect(captured[3].key).not.toBe(captured[2].key);
+		});
+
+		it('enforces the 1,500 Unicode code-point cap and rejects non-string expressions before any HTTP call', async () => {
+			const maxEmoji = '🙂'.repeat(1500);
+			expect(maxEmoji.length).toBe(3000);
+			const ok = await runNode(
+				{ operation: 'extract', text: 'Revenue grew 12%.', context: maxEmoji },
+				() => ({ status: 'ready', statements: [{ statement: 'Revenue grew 12%.', positions: null }] }),
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			expect((ok.calls[0].body as IDataObject).context).toBe(maxEmoji);
+
+			const overEmoji = '🙂'.repeat(1501);
+			const overCtx = createContext(
+				{ operation: 'extract', text: 'Revenue grew 12%.', context: overEmoji },
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			await expect(new Lenz().execute.call(overCtx.ctx)).rejects.toThrow(
+				/Context can be at most 1500 characters, got 1501/,
+			);
+			expect(overCtx.httpMock).not.toHaveBeenCalled();
+
+			for (const [bad, label] of [
+				[['a'], 'a list'],
+				[{ title: 'Q4' }, 'object'],
+				[123, 'number'],
+			] as const) {
+				const badCtx = createContext(
+					{ operation: 'extract', text: 'Revenue grew 12%.', context: bad },
+					noCall,
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+				await expect(new Lenz().execute.call(badCtx.ctx)).rejects.toThrow(
+					new RegExp(`Context must be text, but the expression returned ${label}`),
+				);
+				expect(badCtx.httpMock).not.toHaveBeenCalled();
+			}
+		});
+
+		it('rejects binary upload with non-empty context before uploading and allows blank context on binary', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 extract-binary-context');
+			const badCtx = createContext(
+				{
+					operation: 'extract',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					context: 'Background title',
+				},
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			await expect(new Lenz().execute.call(badCtx.ctx)).rejects.toThrow(
+				/Context is only supported for text extractions, not uploaded files/,
+			);
+			expect(badCtx.httpMock).not.toHaveBeenCalled();
+
+			let captured: IHttpRequestOptions | undefined;
+			await runNode(
+				{
+					operation: 'extract',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					context: '   ',
+				},
+				(options) => {
+					captured = options;
+					return { status: 'ready', statements: [] };
+				},
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			expect(captured?.url).toBe('/extract/file');
+			expect((captured!.body as Buffer).toString('utf8')).not.toContain('name="context"');
+		});
+
+		it('rejects bare HTTP(S) URL + non-empty context before submission while allowing prose containing URLs', async () => {
+			for (const urlText of ['https://example.com/article', '  HTTP://EXAMPLE.COM/page  ']) {
+				const badCtx = createContext(
+					{ operation: 'extract', text: urlText, context: 'Acme Corp Q4' },
+					noCall,
+					false,
+					1,
+					{ typeVersion: 2 },
+				);
+				await expect(new Lenz().execute.call(badCtx.ctx)).rejects.toThrow(
+					/Context is only supported for text extractions, not bare URLs/,
+				);
+				expect(badCtx.httpMock).not.toHaveBeenCalled();
+			}
+
+			// Bare URL with blank context is still allowed.
+			const blankUrl = await runNode(
+				{ operation: 'extract', text: 'https://example.com/article', context: '   ' },
+				() => ({ status: 'ready', statements: [] }),
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			expect((blankUrl.calls[0].body as IDataObject).text).toBe('https://example.com/article');
+			expect(blankUrl.calls[0].body as IDataObject).not.toHaveProperty('context');
+
+			// Prose containing a URL + context is allowed.
+			const prose = await runNode(
+				{
+					operation: 'extract',
+					text: 'See https://example.com/article for Q4 revenue numbers.',
+					context: 'Acme Corp Q4 2025 Earnings',
+				},
+				() => ({ status: 'ready', statements: [] }),
+				false,
+				1,
+				{ typeVersion: 2 },
+			);
+			expect((prose.calls[0].body as IDataObject).context).toBe('Acme Corp Q4 2025 Earnings');
+		});
+
+		it('leaves v1 extract untouched (ignores context)', async () => {
+			let captured: IDataObject | undefined;
+			await runNode(
+				{ operation: 'extract', text: 'Revenue grew 12%.', context: 'Ignored on v1' },
+				(options) => {
+					captured = options.body as IDataObject;
+					return { status: 'ready', statements: [] };
+				},
+				false,
+				1,
+				{ typeVersion: 1.4 },
+			);
+			expect(captured).toBeDefined();
+			expect(captured).not.toHaveProperty('context');
+		});
+	});
+
 	describe('searched_pages on a review row', () => {
 		const withPages = (): IDataObject => ({
 			...completedReview('issues_found'),

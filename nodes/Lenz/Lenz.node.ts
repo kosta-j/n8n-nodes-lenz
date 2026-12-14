@@ -353,6 +353,71 @@ const BATCH_MAX_CLAIMS = 20;
 // notice.
 const MAX_FOCUS_CHARS = 300;
 
+// Server-side cap on POST /review and POST /extract `context` (Unicode code points after trimming).
+const REVIEW_CONTEXT_MAX_CHARS = 1500;
+
+// Server-side cap on `exclude_sources` entries on POST /check and POST /review*.
+const MAX_EXCLUDE_SOURCES = 20;
+
+function isBareHttpUrl(text: string): boolean {
+	return /^https?:\/\/\S+$/i.test(text.trim());
+}
+
+// Parse newline- or comma-separated `excludeSources` without splitting literal
+// commas inside URLs (e.g. `https://en.wikipedia.org/wiki/Paris,_Texas`).
+// Multiline input splits on newlines only; single-line input supports double-quoted
+// entries and preserves commas inside unquoted HTTP(S) URLs when not followed by
+// whitespace or another URL/quoted token.
+function parseExcludeSourcesList(raw: string): string[] {
+	const unquote = (entry: string): string => {
+		const trimmed = entry.trim();
+		if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+			return trimmed.slice(1, -1).trim();
+		}
+		return trimmed;
+	};
+	if (/[\r\n]/.test(raw)) {
+		return raw
+			.split(/\r?\n/)
+			.map(unquote)
+			.filter(Boolean);
+	}
+	const entries: string[] = [];
+	let buf = '';
+	let inQuotes = false;
+	for (let i = 0; i < raw.length; i += 1) {
+		const ch = raw[i];
+		if (ch === '"' && (inQuotes || buf.trim() === '')) {
+			inQuotes = !inQuotes;
+			buf += ch;
+			continue;
+		}
+		if (ch === ',' && !inQuotes) {
+			const trimmedBuf = buf.trim();
+			if (/^https?:\/\//i.test(trimmedBuf)) {
+				const rest = raw.slice(i + 1);
+				const isSeparator =
+					rest.length === 0 ||
+					/^\s/.test(rest) ||
+					/^https?:\/\//i.test(rest) ||
+					rest.startsWith('"');
+				if (!isSeparator) {
+					buf += ch;
+					continue;
+				}
+			}
+			const item = unquote(buf);
+			if (item) entries.push(item);
+			buf = '';
+			continue;
+		}
+		buf += ch;
+	}
+	const tail = unquote(buf);
+	if (tail) entries.push(tail);
+	return entries;
+}
+
 // GET /verifications is paginated; 100 is the largest page the API allows.
 const MAX_PAGE_SIZE = 100;
 
@@ -3175,6 +3240,29 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
+						displayName: 'Context',
+						name: 'context',
+						type: 'string',
+						typeOptions: { rows: 3 },
+						default: '',
+						displayOptions: {
+							hide: {
+								'/inputSource': ['binary'],
+							},
+						},
+						description:
+							'Optional brief surrounding text or title (up to 1,500 characters) used only to disambiguate subjects and pronouns in the text. Not extracted or checked.',
+					},
+					{
+						displayName: 'Exclude Sources',
+						name: 'excludeSources',
+						type: 'string',
+						default: '',
+						placeholder: 'example.com, https://example.com/article',
+						description:
+							'Optional comma- or newline-separated HTTP(S) URLs, DOIs, or bare domains (up to 20) to exclude from fact search evidence',
+					},
+					{
 						displayName: 'Max Checks',
 						name: 'maxChecks',
 						type: 'number',
@@ -3339,6 +3427,19 @@ export class Lenz implements INodeType {
 				},
 				description:
 					'Whether to return only the claims traced back to the text, with where each is made in Locations: up to 10 positions per claim, each with Start and End (in Unicode code points of the Text field, so in a Code node use Array.from(text).slice(start, end), not text.slice) and the passage. A claim found nowhere in the text, or with a different figure, is left out; Locations is an empty list when no claim is left, and null on a Focus no_match. Adds a few seconds, at most 20. If Lenz cannot locate the claims, Locations is null and the list is returned unfiltered. For a URL or a file, Start and End are null and the passage is given. No extra checks.',
+			},
+			{
+				displayName: 'Context',
+				name: 'context',
+				type: 'string',
+				typeOptions: { rows: 3 },
+				default: '',
+				displayOptions: {
+					show: { operation: ['extract'], '@version': [{ _cnd: { gte: 2 } }] },
+					hide: { inputSource: ['binary'] },
+				},
+				description:
+					'Optional brief surrounding text or title (up to 1,500 characters) used only to disambiguate subjects and pronouns in the text. Not extracted or checked.',
 			},
 			// Language. Versions 1 to 1.3 keep the free-text field they shipped
 			// with: a saved value such as `Es`, `es-ES` or a code outside the list
@@ -4453,6 +4554,35 @@ export class Lenz implements INodeType {
 					// Sent only when asked for: off, the request is the one this node has
 					// always sent. The API reads the multipart field as the string "true".
 					const locate = this.getNodeParameter('locate', itemIndex, false) as boolean;
+					const isV2 = (this.getNode().typeVersion ?? 1) >= 2;
+					const rawExtractContext = isV2 ? this.getNodeParameter('context', itemIndex, '') : '';
+					let extractContext = '';
+					if (rawExtractContext !== undefined && rawExtractContext !== null) {
+						if (typeof rawExtractContext !== 'string') {
+							const kind = Array.isArray(rawExtractContext) ? 'a list' : typeof rawExtractContext;
+							throw new NodeOperationError(
+								this.getNode(),
+								`Context must be text, but the expression returned ${kind}`,
+								{ itemIndex },
+							);
+						}
+						extractContext = rawExtractContext.trim();
+						const contextLen = Array.from(extractContext).length;
+						if (contextLen > REVIEW_CONTEXT_MAX_CHARS) {
+							throw new NodeOperationError(
+								this.getNode(),
+								`Context can be at most ${REVIEW_CONTEXT_MAX_CHARS} characters, got ${contextLen}`,
+								{ itemIndex },
+							);
+						}
+					}
+					if (extractContext && inputSource === 'binary') {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Context is only supported for text extractions, not uploaded files',
+							{ itemIndex },
+						);
+					}
 					// Code points the node trims off the front of the text before sending it,
 					// to put Lenz's positions back on the text as the user wrote it.
 					let leadingTrimmed = 0;
@@ -4473,8 +4603,18 @@ export class Lenz implements INodeType {
 						});
 					} else {
 						const text = readText('text', itemIndex);
+						if (extractContext && isBareHttpUrl(text)) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Context is only supported for text extractions, not bare URLs',
+								{ itemIndex },
+							);
+						}
 
 						const body: IDataObject = { text };
+						if (extractContext) {
+							body.context = extractContext;
+						}
 						if (language) {
 							body.language = language;
 						}
@@ -4636,6 +4776,47 @@ export class Lenz implements INodeType {
 					// Always send canonical top-level `max_checks` (and `suggest_edits`),
 					// never deprecated `escalate` or `max_citations`.
 					const budget = reviewBudget(options, failOption);
+					const rawContext = options.context;
+					let reviewContext = '';
+					if (rawContext !== undefined && rawContext !== null) {
+						if (typeof rawContext !== 'string') {
+							const kind = Array.isArray(rawContext) ? 'a list' : typeof rawContext;
+							throw new NodeOperationError(
+								this.getNode(),
+								`Context must be text, but the expression returned ${kind}`,
+								{ itemIndex },
+							);
+						}
+						reviewContext = rawContext.trim();
+						const contextLen = Array.from(reviewContext).length;
+						if (contextLen > REVIEW_CONTEXT_MAX_CHARS) {
+							failOption(
+								`Context can be at most ${REVIEW_CONTEXT_MAX_CHARS} characters, got ${contextLen}`,
+							);
+						}
+					}
+					if (reviewContext && inputSource === 'binary') {
+						failOption('Context is only supported for text reviews, not uploaded files');
+					}
+					const isV2 = (this.getNode().typeVersion ?? 1) >= 2;
+					const rawReviewExclude = isV2 ? options.excludeSources : undefined;
+					let reviewExcludeSources: string[] = [];
+					if (rawReviewExclude !== undefined && rawReviewExclude !== null) {
+						if (typeof rawReviewExclude !== 'string') {
+							const kind = Array.isArray(rawReviewExclude) ? 'a list' : typeof rawReviewExclude;
+							throw new NodeOperationError(
+								this.getNode(),
+								`Exclude Sources must be text, but the expression returned ${kind}`,
+								{ itemIndex },
+							);
+						}
+						reviewExcludeSources = parseExcludeSourcesList(rawReviewExclude);
+						if (reviewExcludeSources.length > MAX_EXCLUDE_SOURCES) {
+							failOption(
+								`Exclude Sources can hold at most ${MAX_EXCLUDE_SOURCES} entries, got ${reviewExcludeSources.length}`,
+							);
+						}
+					}
 					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
 					const suppliedSources = parseSuppliedSources(
 						(additionalFields.supplied_sources as IDataObject | undefined)?.sources,
@@ -4652,6 +4833,9 @@ export class Lenz implements INodeType {
 						fields.max_checks = String(budget.max_checks);
 						if (budget.suggest_edits !== undefined) fields.suggest_edits = String(budget.suggest_edits);
 						if (suppliedSources.length > 0) fields.supplied_sources = JSON.stringify(suppliedSources);
+						if (reviewExcludeSources.length > 0) {
+							fields.exclude_sources = JSON.stringify(reviewExcludeSources);
+						}
 						if (pageRange.start_page) fields.start_page = pageRange.start_page;
 						if (pageRange.end_page) fields.end_page = pageRange.end_page;
 
@@ -4667,12 +4851,16 @@ export class Lenz implements INodeType {
 						const draft = readText('draft', itemIndex);
 
 						const body: IDataObject = { text: draft };
+						if (reviewContext) body.context = reviewContext;
 						if (language) body.language = language;
 						if (visibility) body.visibility = visibility;
 						if (webhookUrl) body.webhook_url = webhookUrl;
 						Object.assign(body, budget);
 						if (suppliedSources.length > 0) {
 							body.supplied_sources = suppliedSources;
+						}
+						if (reviewExcludeSources.length > 0) {
+							body.exclude_sources = reviewExcludeSources;
 						}
 
 						accepted = await submitJob('/review', body, operation, itemIndex, 'review_id');

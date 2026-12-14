@@ -159,4 +159,74 @@ describe('Review resource parameter keys (saved in 0.8.0 workflows)', () => {
 		expect(maxAssessments?.default).toBe(30);
 		expect(maxAssessments?.typeOptions).toEqual({ minValue: 0, maxValue: 100 });
 	});
+
+	it('v2 reviewOptions exposes context and excludeSources while v1 reviewOptions remains unchanged', () => {
+		const v1 = props.find((p) => p.name === 'reviewOptions' && shownAtVersion(p, 1.4));
+		const v2 = props.find((p) => p.name === 'reviewOptions' && shownAtVersion(p, 2));
+		const v1Opts = (v1?.options as INodeProperties[]) ?? [];
+		const v2Opts = (v2?.options as INodeProperties[]) ?? [];
+
+		expect(v1Opts.some((o) => o.name === 'context')).toBe(false);
+		expect(v1Opts.some((o) => o.name === 'excludeSources')).toBe(false);
+		expect(v2Opts.map((o) => o.name)).toEqual([
+			'context',
+			'excludeSources',
+			'maxChecks',
+			'maxWaitSeconds',
+			'suggestEdits',
+			'webhookUrl',
+		]);
+		const contextOpt = v2Opts.find((o) => o.name === 'context');
+		expect(contextOpt).toMatchObject({
+			displayName: 'Context',
+			name: 'context',
+			type: 'string',
+			typeOptions: { rows: 3 },
+			default: '',
+			displayOptions: {
+				hide: {
+					'/inputSource': ['binary'],
+				},
+			},
+		});
+		const excludeOpt = v2Opts.find((o) => o.name === 'excludeSources');
+		expect(excludeOpt).toMatchObject({
+			displayName: 'Exclude Sources',
+			name: 'excludeSources',
+			type: 'string',
+			default: '',
+			placeholder: 'example.com, https://example.com/article',
+		});
+		// Available for both Text and Binary File reviews (never hidden on binary).
+		expect(excludeOpt?.displayOptions).toBeUndefined();
+	});
+
+	it('v2 extract exposes top-level context hidden on binary while v1 extract remains unchanged', () => {
+		const extractAt = (version: number) =>
+			props.filter(
+				(p) =>
+					(p.displayOptions?.show?.operation as string[] | undefined)?.includes('extract') &&
+					shownAtVersion(p, version),
+			);
+
+		expect(extractAt(1.4).some((p) => p.name === 'context')).toBe(false);
+		const v2Extract = extractAt(2);
+		const contextProp = v2Extract.find((p) => p.name === 'context');
+		expect(contextProp).toMatchObject({
+			displayName: 'Context',
+			name: 'context',
+			type: 'string',
+			typeOptions: { rows: 3 },
+			default: '',
+			displayOptions: {
+				show: {
+					operation: ['extract'],
+					'@version': [{ _cnd: { gte: 2 } }],
+				},
+				hide: {
+					inputSource: ['binary'],
+				},
+			},
+		});
+	});
 });
