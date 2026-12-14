@@ -79,6 +79,7 @@ Pick the resource and operation that match the shape of the input:
 
 Do not set narrowing or unverified-rewrite options silently — mention them if you turn them on:
 
+- **`reviewOptions.context` on `reviewDraft`** (text reviews only, not binary uploads): optional brief surrounding text or title (up to `1,500` characters) used only to disambiguate subjects and pronouns in `draft` — not extracted, checked, or treated as evidence.
 - **`context` on `check`** (shared `context` or per-item `items.item[].context`): up to `1,000` characters on `fact` (disambiguates pronouns, dates, or named entities — never treated as evidence) and up to `10,000` characters on `math` and `logic`. Omit on `citation`.
 - **`excludeSources` on `check` (`fact` only)**: comma- or newline-separated URLs, DOIs, or bare domains (up to `20` entries) excluded from retrieval so the caller's own domain or prior drafts cannot verify a new draft.
 - **`reviewId` + `items.item[].review_index` on `check`**: links a check to an existing review (`review_id`), inheriting its context, language, excluded sources, and supplied sources and recording findings onto it — filter `review.unchecked[]` by `item.verifier` (`"fact"` or `"citation"`; skip `"visual"`, which is not supported on `check`) so each `check` call runs a single matching `verifier` on up to `20` `{ review_index: item.index }` entries, or pass `finding.review_index` from a parent review finding (`fact`, `citation`, `math`, or `logic`; not `visual`).

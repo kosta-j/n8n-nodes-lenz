@@ -353,6 +353,9 @@ const BATCH_MAX_CLAIMS = 20;
 // notice.
 const MAX_FOCUS_CHARS = 300;
 
+// Server-side cap on POST /review `context` (Unicode code points after trimming).
+const REVIEW_CONTEXT_MAX_CHARS = 1500;
+
 // GET /verifications is paginated; 100 is the largest page the API allows.
 const MAX_PAGE_SIZE = 100;
 
@@ -3175,6 +3178,20 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
+						displayName: 'Context',
+						name: 'context',
+						type: 'string',
+						typeOptions: { rows: 3 },
+						default: '',
+						displayOptions: {
+							hide: {
+								'/inputSource': ['binary'],
+							},
+						},
+						description:
+							'Optional brief surrounding text or title (up to 1,500 characters) used only to disambiguate subjects and pronouns in the text. Not extracted or checked.',
+					},
+					{
 						displayName: 'Max Checks',
 						name: 'maxChecks',
 						type: 'number',
@@ -4636,6 +4653,28 @@ export class Lenz implements INodeType {
 					// Always send canonical top-level `max_checks` (and `suggest_edits`),
 					// never deprecated `escalate` or `max_citations`.
 					const budget = reviewBudget(options, failOption);
+					const rawContext = options.context;
+					let reviewContext = '';
+					if (rawContext !== undefined && rawContext !== null) {
+						if (typeof rawContext !== 'string') {
+							const kind = Array.isArray(rawContext) ? 'a list' : typeof rawContext;
+							throw new NodeOperationError(
+								this.getNode(),
+								`Context must be text, but the expression returned ${kind}`,
+								{ itemIndex },
+							);
+						}
+						reviewContext = rawContext.trim();
+						const contextLen = Array.from(reviewContext).length;
+						if (contextLen > REVIEW_CONTEXT_MAX_CHARS) {
+							failOption(
+								`Context can be at most ${REVIEW_CONTEXT_MAX_CHARS} characters, got ${contextLen}`,
+							);
+						}
+					}
+					if (reviewContext && inputSource === 'binary') {
+						failOption('Context is only supported for text reviews, not uploaded files');
+					}
 					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
 					const suppliedSources = parseSuppliedSources(
 						(additionalFields.supplied_sources as IDataObject | undefined)?.sources,
@@ -4667,6 +4706,7 @@ export class Lenz implements INodeType {
 						const draft = readText('draft', itemIndex);
 
 						const body: IDataObject = { text: draft };
+						if (reviewContext) body.context = reviewContext;
 						if (language) body.language = language;
 						if (visibility) body.visibility = visibility;
 						if (webhookUrl) body.webhook_url = webhookUrl;

@@ -159,4 +159,33 @@ describe('Review resource parameter keys (saved in 0.8.0 workflows)', () => {
 		expect(maxAssessments?.default).toBe(30);
 		expect(maxAssessments?.typeOptions).toEqual({ minValue: 0, maxValue: 100 });
 	});
+
+	it('v2 reviewOptions exposes context (multiline string) while v1 reviewOptions remains unchanged', () => {
+		const v1 = props.find((p) => p.name === 'reviewOptions' && shownAtVersion(p, 1.4));
+		const v2 = props.find((p) => p.name === 'reviewOptions' && shownAtVersion(p, 2));
+		const v1Opts = (v1?.options as INodeProperties[]) ?? [];
+		const v2Opts = (v2?.options as INodeProperties[]) ?? [];
+
+		expect(v1Opts.some((o) => o.name === 'context')).toBe(false);
+		expect(v2Opts.map((o) => o.name)).toEqual([
+			'context',
+			'maxChecks',
+			'maxWaitSeconds',
+			'suggestEdits',
+			'webhookUrl',
+		]);
+		const contextOpt = v2Opts.find((o) => o.name === 'context');
+		expect(contextOpt).toMatchObject({
+			displayName: 'Context',
+			name: 'context',
+			type: 'string',
+			typeOptions: { rows: 3 },
+			default: '',
+			displayOptions: {
+				hide: {
+					'/inputSource': ['binary'],
+				},
+			},
+		});
+	});
 });

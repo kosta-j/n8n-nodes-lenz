@@ -3480,6 +3480,159 @@ describe('Lenz node - Review', () => {
 		]);
 	});
 
+	describe('reviewOptions.context', () => {
+		const acceptReview: Responder = (options) =>
+			options.method === 'POST' ? { review_id: 'rev_ctx', status: 'queued' } : completedReview('clean');
+
+		it('trims and attaches context to POST /review and differentiates Idempotency-Key', async () => {
+			const withoutCtx = await runNode(
+				{ operation: 'reviewDraft', draft: 'Revenue grew 12%.', waitForCompletion: false },
+				acceptReview,
+			);
+			const withCtxA = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Revenue grew 12%.',
+					waitForCompletion: false,
+					reviewOptions: { context: '  Acme Corp Q4 2025 Report  ' },
+				},
+				acceptReview,
+			);
+			const withCtxB = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'Revenue grew 12%.',
+					waitForCompletion: false,
+					reviewOptions: { context: 'Beta Corp Q4 2025 Report' },
+				},
+				acceptReview,
+			);
+
+			expect(withoutCtx.calls[0].body).not.toHaveProperty('context');
+			expect((withCtxA.calls[0].body as IDataObject).context).toBe('Acme Corp Q4 2025 Report');
+			expect((withCtxB.calls[0].body as IDataObject).context).toBe('Beta Corp Q4 2025 Report');
+
+			const keyNone = (withoutCtx.calls[0].headers as IDataObject)['Idempotency-Key'];
+			const keyA = (withCtxA.calls[0].headers as IDataObject)['Idempotency-Key'];
+			const keyB = (withCtxB.calls[0].headers as IDataObject)['Idempotency-Key'];
+			expect(keyA).not.toBe(keyNone);
+			expect(keyB).not.toBe(keyA);
+		});
+
+		it.each([undefined, '', '   \n\t  ', null])(
+			'omits context when blank or absent (%p) and preserves Idempotency-Key',
+			async (context) => {
+				const baseline = await runNode(
+					{ operation: 'reviewDraft', draft: 'Revenue grew 12%.', waitForCompletion: false },
+					acceptReview,
+				);
+				const run = await runNode(
+					{
+						operation: 'reviewDraft',
+						draft: 'Revenue grew 12%.',
+						waitForCompletion: false,
+						reviewOptions: context === undefined ? {} : { context },
+					},
+					acceptReview,
+				);
+
+				expect(run.calls[0].body).not.toHaveProperty('context');
+				expect((run.calls[0].headers as IDataObject)['Idempotency-Key']).toBe(
+					(baseline.calls[0].headers as IDataObject)['Idempotency-Key'],
+				);
+			},
+		);
+
+		it('accepts exactly 1,500 Unicode code points (including astral emoji)', async () => {
+			const exactEmoji = '😀'.repeat(1500);
+			expect(exactEmoji.length).toBe(3000);
+			const { calls } = await runNode(
+				{
+					operation: 'reviewDraft',
+					draft: 'It launched last year.',
+					waitForCompletion: false,
+					reviewOptions: { context: ` ${exactEmoji} ` },
+				},
+				acceptReview,
+			);
+			expect((calls[0].body as IDataObject).context).toBe(exactEmoji);
+		});
+
+		it.each([
+			['ASCII 1,501 chars', 'a'.repeat(1501), '1501'],
+			['emoji 1,501 code points', '😀'.repeat(1501), '1501'],
+		])('rejects context exceeding 1,500 code points (%s) before calling the API', async (_label, context, count) => {
+			const ctx = createContext(
+				{ operation: 'reviewDraft', draft: 'It launched last year.', reviewOptions: { context } },
+				noCall,
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(
+				new RegExp(`Context can be at most 1500 characters, got ${count}`),
+			);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['number', 42, /Context must be text.*number/],
+			['boolean', true, /Context must be text.*boolean/],
+			['array', ['title'], /Context must be text.*a list/],
+			['object', { title: 'x' }, /Context must be text.*object/],
+		])('rejects non-string context expression (%s) before calling the API', async (_label, context, pattern) => {
+			const ctx = createContext(
+				{ operation: 'reviewDraft', draft: 'It launched last year.', reviewOptions: { context } },
+				noCall,
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(pattern);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it('rejects binary upload with non-empty context BEFORE uploading to /review/file', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 binary-context-test');
+			const ctx = createContext(
+				{
+					operation: 'reviewDraft',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					waitForCompletion: false,
+					reviewOptions: { context: 'Background title' },
+				},
+				noCall,
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			await expect(new Lenz().execute.call(ctx.ctx)).rejects.toThrow(
+				/Context is only supported for text reviews, not uploaded files/,
+			);
+			expect(ctx.httpMock).not.toHaveBeenCalled();
+		});
+
+		it('allows binary upload when context is blank whitespace and sends no context field', async () => {
+			const dummyPdf = Buffer.from('%PDF-1.4 binary-blank-context');
+			let captured: IHttpRequestOptions | undefined;
+			await runNode(
+				{
+					operation: 'reviewDraft',
+					inputSource: 'binary',
+					binaryPropertyName: 'file',
+					waitForCompletion: false,
+					reviewOptions: { context: '   ' },
+				},
+				(options) => {
+					captured = options;
+					return { review_id: 'rev_bin_ok', status: 'queued' };
+				},
+				false,
+				1,
+				{ typeVersion: 2 },
+				[{ file: { buffer: dummyPdf, fileName: 'report.pdf', mimeType: 'application/pdf' } }],
+			);
+			expect(captured?.url).toBe('/review/file');
+			expect((captured!.body as Buffer).toString('utf8')).not.toContain('name="context"');
+		});
+	});
+
 	describe('searched_pages on a review row', () => {
 		const withPages = (): IDataObject => ({
 			...completedReview('issues_found'),
