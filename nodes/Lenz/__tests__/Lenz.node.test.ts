@@ -278,7 +278,7 @@ describe('Lenz node - Assess (Fast)', () => {
 		const { output } = await runNode({ operation: 'assess', text: 'some text' }, responder);
 		const claims = (output[0].json as IDataObject).claims as IDataObject[];
 		expect(claims[0]).toMatchObject({
-			verdict: 'Accurate',
+			verdict: 'True',
 			error_code: null,
 			identified_claims: [],
 			hint: null,
@@ -489,18 +489,57 @@ describe('Lenz node - Assess (Fast)', () => {
 		});
 	});
 
-	it('keeps candidate_claims, always empty, on a no_claim result whatever the failure code', async () => {
-		const responder: Responder = () => ({
+	it('distinguishes operational failures and cancellations from no_claim on Assess', async () => {
+		const failedRun = await runNode({ operation: 'assess', text: 'vague text' }, () => ({
 			check_id: 'chk_fail',
 			verifier: 'fact',
 			status: 'failed',
 			findings: [],
-			failure: { code: 'internal', detail: 'No claim found' },
+			failure: { code: 'upstream_unavailable', detail: 'Providers down', failure_class: 'upstream_unavailable', retryable: true },
+		}));
+		expect(failedRun.output[0].json).toMatchObject({
+			status: 'failed',
+			check_id: 'chk_fail',
+			failure_reason: 'upstream_unavailable',
+			failure_class: 'upstream_unavailable',
+			retryable: true,
+			not_a_claim: false,
 		});
-		const { output } = await runNode({ operation: 'assess', text: 'vague text' }, responder);
-		expect(output[0].json.status).toBe('no_claim');
-		expect((output[0].json as IDataObject).candidate_claims).toEqual([]);
-		expect((output[0].json as IDataObject).not_a_claim).toBe(false);
+
+		const cancelledRun = await runNode({ operation: 'assess', text: 'vague text' }, () => ({
+			check_id: 'chk_cancel',
+			verifier: 'fact',
+			status: 'cancelled',
+			findings: [],
+		}));
+		expect(cancelledRun.output[0].json).toMatchObject({
+			status: 'cancelled',
+			check_id: 'chk_cancel',
+			failure_reason: 'cancelled',
+			failure_class: 'cancelled',
+			retryable: false,
+			not_a_claim: false,
+		});
+	});
+
+	it('records synchronously completed Assess check_ids so a later item failure still names them', async () => {
+		let posts = 0;
+		const ctx = createContext(
+			{ operation: 'assess', text: 'Paris is in France.' },
+			() => {
+				posts += 1;
+				if (posts === 1) {
+					return checkCompleted([
+						{ index: 0, verifier: 'fact', status: 'completed', statement: 'Paris is in France.', verdict: 'Accurate', confidence: 'high' },
+					]);
+				}
+				throw apiError(402, { code: 'no_credits', detail: 'No remaining credits.' });
+			},
+			false,
+			2,
+		);
+		const err = await new Lenz().execute.call(ctx.ctx).catch((e: Error) => e);
+		expect((err as { description?: string }).description ?? '').toMatch(/check_id chk_assess_1/);
 	});
 });
 
@@ -652,7 +691,7 @@ describe('Lenz node - Verify (Deep) routed onto POST /check', () => {
 
 		expect(json.status).toBe('completed');
 		expect(json.passed).toBe(false);
-		expect(json.verdict).toBe('Inaccurate');
+		expect(json.verdict).toBe('False');
 		expect(json.lenz_score).toBeNull();
 		expect(json.verification_id).toBe('chk_1');
 		expect(json.check_id).toBe('chk_1');
@@ -677,7 +716,7 @@ describe('Lenz node - Verify (Deep) routed onto POST /check', () => {
 		expect(calls).toHaveLength(1);
 		expect(calls[0].url).toBe('/check');
 		expect(output[0].json.status).toBe('completed');
-		expect(output[0].json.verdict).toBe('Inaccurate');
+		expect(output[0].json.verdict).toBe('False');
 	});
 
 	it('preserves source origin when present in citations', async () => {
@@ -1148,7 +1187,7 @@ describe('Lenz node - Get Verify Status routed onto GET /checks/{id}', () => {
 });
 
 describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
-	it('submits every claim to POST /check (verifier=fact, wait=false) and returns one item per claim', async () => {
+	it('submits homogeneous batch to one POST /check and preserves per-claim identity on Get Status', async () => {
 		const responder: Responder = (options) => {
 			expect(options.method).toBe('POST');
 			expect(options.url).toBe('/check');
@@ -1163,7 +1202,7 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			{
 				operation: 'verifyBatch',
 				batchClaims: {
-					claim: [{ text: 'Claim one' }, { text: 'Claim two', language: 'es' }],
+					claim: [{ text: 'Claim one' }, { text: 'Claim two' }],
 				},
 			},
 			responder,
@@ -1172,12 +1211,85 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 		expect(output[0].json).toEqual({
 			batch_id: 'chk_batch_1',
 			check_id: 'chk_batch_1',
-			task_id: 'chk_batch_1',
+			task_id: 'chk_batch_1:0',
 			claim_text: 'Claim one',
 			status: 'queued',
 			partial: false,
 		});
-		expect((output[1].json as IDataObject).claim_text).toBe('Claim two');
+		expect(output[1].json).toEqual({
+			batch_id: 'chk_batch_1',
+			check_id: 'chk_batch_1',
+			task_id: 'chk_batch_1:1',
+			claim_text: 'Claim two',
+			status: 'queued',
+			partial: false,
+		});
+
+		// Polling each returned task_id resolves its own finding even when findings[] is priority-sorted
+		const checkBody: IDataObject = {
+			check_id: 'chk_batch_1',
+			verifier: 'fact',
+			status: 'completed',
+			result: 'issues_found',
+			findings: [
+				{ index: 1, verifier: 'fact', status: 'completed', statement: 'Claim two', verdict: 'Inaccurate', confidence: 'high' },
+				{ index: 0, verifier: 'fact', status: 'completed', statement: 'Claim one', verdict: 'Accurate', confidence: 'high' },
+			],
+		};
+		const first = await runNode({ operation: 'verifyStatus', taskId: 'chk_batch_1:0' }, (opts) => {
+			expect(opts.url).toBe('/checks/chk_batch_1');
+			return checkBody;
+		});
+		const second = await runNode({ operation: 'verifyStatus', taskId: 'chk_batch_1:1' }, (opts) => {
+			expect(opts.url).toBe('/checks/chk_batch_1');
+			return checkBody;
+		});
+		expect(first.output[0].json).toMatchObject({ claim: 'Claim one', verdict: 'True', passed: true });
+		expect(second.output[0].json).toMatchObject({ claim: 'Claim two', verdict: 'False', passed: false });
+	});
+
+	it('splits batches when per-row visibility or language differs so private rows are never widened to unlisted', async () => {
+		let seq = 0;
+		const { calls, output } = await runNode(
+			{
+				operation: 'verifyBatch',
+				visibility: 'unlisted',
+				batchClaims: {
+					claim: [
+						{ text: 'Public-link claim' },
+						{ text: 'Confidential claim', visibility: 'private' },
+						{ text: 'Spanish claim', language: 'es' },
+					],
+				},
+			},
+			() => ({ check_id: `chk_g${++seq}`, status: 'queued' }),
+		);
+		expect(calls).toHaveLength(3);
+		expect(calls[0].body).toEqual({
+			verifier: 'fact',
+			items: [{ statement: 'Public-link claim' }],
+			wait: false,
+			visibility: 'unlisted',
+		});
+		expect(calls[1].body).toEqual({
+			verifier: 'fact',
+			items: [{ statement: 'Confidential claim' }],
+			wait: false,
+			visibility: 'private',
+		});
+		expect(calls[2].body).toEqual({
+			verifier: 'fact',
+			items: [{ statement: 'Spanish claim' }],
+			wait: false,
+			visibility: 'unlisted',
+			language: 'es',
+		});
+		expect(output.map((o) => o.json.claim_text)).toEqual([
+			'Public-link claim',
+			'Confidential claim',
+			'Spanish claim',
+		]);
+		expect(output[1].json.check_id).toBe('chk_g2');
 	});
 
 	it('sends batch-wide webhook_url, visibility, and language without deprecated depth', async () => {
@@ -1651,6 +1763,7 @@ describe('Lenz node - stored verifications routed onto /checks', () => {
 		const json = output[0].json as IDataObject;
 		expect(json.status).toBe('failed');
 		expect(json.check_id).toBe('chk_9');
+		expect(json.verification_id).toBe('chk_9');
 		expect(json.failure_reason).toBe('upstream_unavailable');
 		expect(json.failure_class).toBe('upstream_unavailable');
 		expect(json.retryable).toBe(true);
@@ -1670,10 +1783,10 @@ describe('Lenz node - stored verifications routed onto /checks', () => {
 		expect(output[0].json).toEqual({ ok: true });
 	});
 
-	it('returns each listed check as its own item via GET /checks, honouring the limit', async () => {
+	it('returns each listed fact check as its own item via GET /checks?verifier=fact, honouring the limit', async () => {
 		const responder: Responder = (options) => {
 			expect(options.url).toBe('/checks');
-			expect(options.qs).toEqual({ page: 1, page_size: 2 });
+			expect(options.qs).toEqual({ page: 1, page_size: 2, verifier: 'fact' });
 			return {
 				items: [
 					{ check_id: 'a', verifier: 'fact', status: 'completed', result: 'clean' },
@@ -6117,7 +6230,57 @@ describe('Lenz node - canonical check, certificate, and review verifiers capabil
 		).rejects.toThrow(/Verifiers must be a list/);
 	});
 
-	it('getCitationCheck and cancelCitationCheck propagate non-404 and double-404 errors cleanly', async () => {
+	it('getCitationCheck and cancelCitationCheck derive legacy citation keys and propagate non-404 fallback errors', async () => {
+		const richCheck = await runNode(
+			{ operation: 'getCitationCheck', citecheckId: 'chk_rich' },
+			() => ({
+				check_id: 'chk_rich',
+				verifier: 'citation',
+				status: 'completed',
+				result: 'issues_found',
+				stats: { completed: 2, failed: 0, unchecked: 1 },
+				warnings: [{ code: 'limit_exceeded', verifier: 'citation' }],
+				unchecked: [{ verifier: 'citation', index: 2, statement: 'Extra', citation: 'https://x.example' }],
+				findings: [
+					{ index: 0, verifier: 'citation', status: 'completed', triage: 'ok', statement: 'A', verdict: 'Supported' },
+					{ index: 1, verifier: 'citation', status: 'completed', triage: 'fix', statement: 'B', verdict: 'Contradicted' },
+				],
+			}),
+		);
+		expect(richCheck.output[0].json).toMatchObject({
+			passed: false,
+			citecheck_id: 'chk_rich',
+			outcome: 'issues_found',
+			summary: {
+				citations_checked: 2,
+				citations_failed: 0,
+				citation_limit_reached: true,
+			},
+		});
+		expect((richCheck.output[0].json.citations as IDataObject[])).toHaveLength(2);
+		expect((richCheck.output[0].json.citation_issues as IDataObject[])).toHaveLength(1);
+
+		// When /checks/{id} returns 404 and /reviews/{id} fails with 503, preserve the 503 (not the 404)
+		const fallback503Get = await runNode(
+			{ operation: 'getCitationCheck', citecheckId: 'rev_busy' },
+			(opts) => {
+				if (opts.url === '/checks/rev_busy') throw apiError(404, { code: 'not_found', detail: 'Not found' });
+				throw apiError(503, { code: 'capacity', detail: 'Busy', retry_after: 45 });
+			},
+			true,
+		);
+		expect(fallback503Get.output[0].json).toMatchObject({ status_code: 503, code: 'capacity', retry_after: 45 });
+
+		const fallback429Cancel = await runNode(
+			{ operation: 'cancelCitationCheck', citecheckId: 'rev_rate' },
+			(opts) => {
+				if (opts.url === '/checks/rev_rate/cancel') throw apiError(404, { code: 'not_found', detail: 'Not found' });
+				throw apiError(429, { code: 'rate_limited', detail: 'Slow down', retry_after: 30 });
+			},
+			true,
+		);
+		expect(fallback429Cancel.output[0].json).toMatchObject({ status_code: 429, code: 'rate_limited', retry_after: 30 });
+
 		await expect(
 			runNode({ operation: 'getCitationCheck', citecheckId: 'chk_500' }, () => {
 				throw apiError(500, { detail: 'Server error' });

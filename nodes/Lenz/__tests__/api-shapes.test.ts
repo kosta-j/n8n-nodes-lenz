@@ -197,7 +197,7 @@ describe('recorded API responses', () => {
 				() => completedCheck('2026-09-01T16:00:00.000000+00:00'),
 			);
 			expect(json.status).toBe('completed');
-			expect(json.verdict).toBe('Accurate');
+			expect(json.verdict).toBe('True');
 			expect(json.url).toBe('https://lenz.io/workbench/ab6b91fe');
 			expect(json).toHaveProperty('modified_at');
 			expect(json).not.toHaveProperty('completed_at');
@@ -335,7 +335,7 @@ describe('recorded API responses', () => {
 			}));
 			expect(json.not_a_claim).toBe(false);
 			const rows = json.claims as IDataObject[];
-			expect(rows.map((r) => r.verdict)).toEqual(['Accurate', 'Error', 'Error', 'Error']);
+			expect(rows.map((r) => r.verdict)).toEqual(['True', 'Error', 'Error', 'Error']);
 			expect(rows.map((r) => r.passed)).toEqual([true, false, false, false]);
 			expect(rows.map((r) => r.error_code)).toEqual([null, 'no_claim', 'upstream_unavailable', 'internal']);
 			expect(rows.map((r) => r.identified_claims)).toEqual([[], [], [], []]);
@@ -364,7 +364,7 @@ describe('recorded API responses', () => {
 			expect(json.not_a_claim).toBe(false);
 			expect((json.claims as IDataObject[])[0]).toMatchObject({
 				claim: 'The registry reported 4,200 filings in 2024.',
-				verdict: 'Accurate',
+				verdict: 'True',
 				confidence: 'high',
 				passed: true,
 				error_code: null,

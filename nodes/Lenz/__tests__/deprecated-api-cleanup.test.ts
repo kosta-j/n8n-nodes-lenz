@@ -475,7 +475,7 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 			claims: [
 				{
 					claim: 'Paris is in France.',
-					verdict: 'Accurate',
+					verdict: 'True',
 					confidence: 'high',
 					passed: true,
 					verification_url: 'https://lenz.io/workbench/chk_assess',
@@ -517,7 +517,8 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 			wait: false,
 		});
 		expect(batchRes.output).toHaveLength(2);
-		expect(batchRes.output[0]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1', claim_text: 'Claim A' });
+		expect(batchRes.output[0]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1:0', claim_text: 'Claim A' });
+		expect(batchRes.output[1]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1:1', claim_text: 'Claim B' });
 
 		const citText = await runNode(
 			{ operation: 'checkCitations', citationInput: 'text', citationText: 'See https://example.com', maxCitations: 5, waitForCompletion: false },
@@ -555,6 +556,7 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 			1.4,
 		);
 		expect(listV.calls[0].url).toBe('/checks');
+		expect(listV.calls[0].qs).toEqual({ page: 1, page_size: 10, verifier: 'fact' });
 		expect(listV.output[0]).toMatchObject({ check_id: 'chk_1', verification_id: 'chk_1', passed: true });
 
 		const delV = await runNode(
