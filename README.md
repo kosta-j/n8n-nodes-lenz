@@ -26,21 +26,21 @@ Follow the [installation guide](https://docs.n8n.io/integrations/community-nodes
 
 Updating keeps existing Lenz nodes on the node version they were added with, so saved workflows continue running unchanged:
 
-- **New Lenz nodes start on node version 2**, exposing four resources: **Review**, **Extract**, **Check**, and **Account**. Add a fresh Lenz node after updating whenever you build a new workflow or template.
+- **New Lenz nodes start on node version 2**, exposing five resources: **Review**, **Extract**, **Check**, **Certificate**, and **Account**. Add a fresh Lenz node after updating whenever you build a new workflow or template.
 - **Nodes already saved in a workflow (`1` to `1.4`) stay on their saved version.** Their parameters, resource pickers, and backward-compatible output keys remain intact (see [Legacy node versions](#legacy-node-versions-1-to-14)).
 - **Every Lenz node requests API version `2026-10-11`.** Any **Webhook URL** configured on a Lenz node receives `2026-10-11` webhook payloads.
 
 ## Operations
 
-New nodes (node version 2) organize operations under four resources in canonical workflow order: **Review** for a whole document, **Extract** + **Check** as composable pipeline steps, and **Account** for usage and OAuth webhook secrets.
+New nodes (node version 2) organize operations under five resources in canonical workflow order: **Review** for a whole document, **Extract** + **Check** as composable pipeline steps, **Certificate** for warranty certificates, and **Account** for usage and OAuth webhook secrets.
 
 ### Review — check a whole document
 
 | Operation | What it does |
 |---|---|
-| **Review Draft** *(default)* | Reviews a whole document in one call across up to five verifiers: **Fact check** (`fact`), **Citation check** (`citation`), **Math check** (`math`), **Visual check** (`visual`, on `.pdf` and `.docx` uploads), and **Logic check** (`logic`). Accepts plain text up to **150,000 characters** (longer text is cut and flagged as `input_truncated`), one public `http(s)` URL (web page, Google Doc, PDF, YouTube video, image, or audio recording, read up to **50,000 characters**), or an uploaded file via **Input → Binary File** (`.docx`, `.pdf` up to 300 pages with optional 1-indexed inclusive **Start Page** and **End Page**, `.png`, `.jpg`, `.webp`, `.mp3`, `.m4a`, `.wav`, `.ogg`, `.webm`, up to 10 MB). **Options → Max Checks** (`0` to `100`, default `30`) caps total checks across the draft, most check-worthy statements first; remaining statements and citations come back in `unchecked[]`. **Options → Suggest Edits** (`0` extra checks) adds character-offset inline replacements (`suggestion.edits`) alongside `suggestion.rewrite`. |
-| **Get Review** | Retrieves a review by `review_id`. **Issues Only** returns only findings where `is_issue` is `true`, plus failures and `summary`. |
-| **Get Many Reviews** | Lists the reviews stored in your Lenz account, with **Return All** and **Limit**. |
+| **Review Draft** *(default)* | Reviews a whole document in one call across up to five verifiers: **Fact check** (`fact`), **Citation check** (`citation`), **Math check** (`math`), **Visual check** (`visual`, on `.pdf` and `.docx` uploads), and **Logic check** (`logic`). Accepts plain text up to **150,000 characters** (longer text is cut and flagged as `input_truncated`), one public `http(s)` URL (web page, Google Doc, PDF, YouTube video, image, or audio recording, read up to **50,000 characters**), or an uploaded file via **Input → Binary File** (`.docx`, `.pdf` up to 300 pages with optional 1-indexed inclusive **Start Page** and **End Page**, `.png`, `.jpg`, `.webp`, `.mp3`, `.m4a`, `.wav`, `.ogg`, `.webm`, up to 10 MB). **Options → Max Checks** (`0` to `100`, default `30`) caps total checks across the draft, most check-worthy statements first; remaining statements and citations come back in `unchecked[]`. **Options → Verifiers** limits the review to a subset of `fact`, `citation`, `math`, `visual`, and `logic` (leave empty to run all five). **Options → Suggest Edits** (`0` extra checks) adds character-offset inline replacements (`suggestion.edits`) alongside `suggestion.rewrite`. |
+| **Get Review** | Retrieves a review by `review_id`. **Triage Filter** returns only findings in the selected `triage` buckets (`fix`, `review`, `ok`, `not_checked`), sent as repeatable `?triage=` query parameters. **Issues Only** is a shortcut for `fix`, `review`, and `not_checked`; the two cannot be combined. `result` and `stats` still describe the whole review. |
+| **Get Many Reviews** | Lists the reviews stored in your Lenz account, with **Return All**, **Limit**, and optional **Filters** (**Status** and **Created After**). |
 | **Export Review** | Downloads an annotated Word document (`.docx`) with inline verification comments and tracked changes for a completed review, stored in the configured binary property (default `data`). |
 | **Cancel Review** | Stops a running review and every check inside it by `review_id`. You pay only for completed checks; the rest is refunded. Safe to repeat; a finished review is returned unchanged. |
 
@@ -56,7 +56,9 @@ New nodes (node version 2) organize operations under four resources in canonical
 |---|---|
 | **Check Statements** *(default)* | Runs one **Verifier** (`fact`, `citation`, `math`, or `logic`) on `1` to `20` `items[]` and returns `findings[]` plus top-level `passed`. Supports **Context**, **Exclude Sources**, **Review ID** + per-item **Review Index**, **Suggest Rewrite** (`0` extra checks), **Visibility** (`private` or `unlisted`), **Language**, and **Additional Fields → Supplied Sources**. |
 | **Get Check** | Retrieves a check by `check_id`. |
+| **Get Many Checks** | Lists the checks stored in your Lenz account, with **Return All**, **Limit**, and optional **Filters** (**Verifier**, **Status**, **Review ID**, and **Created After**). |
 | **Cancel Check** | Stops a running check by `check_id`. You pay only for the items already completed; the rest is refunded. Safe to repeat; a finished check is returned unchanged. |
+| **Delete Check** | Permanently deletes a check and its stored statements and findings by `check_id`. A check that is still running is stopped first, and unserved items are refunded. Warranty certificates it produced stay available. Safe to repeat. |
 
 #### Verifiers and check pricing (`1 action = 1 check`)
 
@@ -75,6 +77,13 @@ Lenz bills from one shared account pool denominated in **checks** (for backwards
 - **Review ID and Review Index** (`reviewId` + `items[].review_index`): Links a **Check Statements** call to an existing review so it inherits the review's context, language, excluded sources, and supplied sources and records the resulting findings onto that review. Filter overflow entries in `review.unchecked[]` (`{ verifier, index, statement, citation, positions }`, where `verifier` is `"fact"`, `"citation"`, or `"visual"`) to `"fact"` or `"citation"` (skip `"visual"`, which is not supported on **Check Statements**) and pass up to `20` matching items with `verifier` set to match, `reviewId` set to `review.review_id`, and each item's `review_index` set to `unchecked[i].index` (or pass `finding.review_index` from a parent-review `fact`, `citation`, `math`, or `logic` finding; when `review_index` is set, `statement` is optional).
 - **Supplied Sources** (**Additional Fields → Supplied Sources**, on **Review Draft** and **Check Statements**): Your own reference documents or excerpts (`text`, plus optional `title`, `url`, `doi`, `cite`, `published_date`) checked alongside public sources or for paywalled material. Using supplied sources forces `private` visibility, bypasses the verdict cache, and makes the run ineligible for warranty cover.
 
+### Certificate
+
+| Operation | What it does |
+|---|---|
+| **Get Many Certificates** | Lists the warranty certificates stored in your Lenz account, with **Return All**, **Limit**, and optional **Filters** (**Status**: `covered`, `pending_timestamp`, or `withdrawn`; **Review ID**; **Check ID**; and **Created After**). |
+| **Get Certificate** *(default)* | Downloads one signed JSON warranty certificate by `certificate_id` (from `fact.coverage` on a finding, or from **Get Many Certificates**). |
+
 ### Account
 
 | Operation | What it does |
@@ -84,29 +93,31 @@ Lenz bills from one shared account pool denominated in **checks** (for backwards
 
 ## Findings and verdicts
 
-**Review Draft** / **Get Review** and **Check Statements** / **Get Check** share one output model: `findings[]` plus a top-level `passed` boolean (`true` when `outcome` is `clean` or every completed finding has `is_issue: false`, `false` when issues or incomplete items exist, and `null` while running or after `timeout`, `failed`, or `cancelled`).
+**Review Draft** / **Get Review** and **Check Statements** / **Get Check** share one output model: a top-level `result` (`clean`, `needs_review`, `issues_found`, `incomplete`, or `unchecked`), `findings[]`, and a top-level `passed` boolean (`true` only when `status` is `completed` and `result` is `clean`, `false` on any other completed `result`, and `null` while running or after `timeout`, `failed`, or `cancelled`).
 
-Each entry in `findings[]` carries `index`, optional `review_index` (0-based index within the parent review for this verifier; usable as `items[].review_index` with `reviewId` for `fact`, `citation`, `math`, and `logic`, not `visual`), `verifier` (`fact`, `citation`, `math`, `visual`, `logic`), `status` (`completed` or `failed`), `is_issue` (`boolean`), `statement`, `positions`, `verdict`, `confidence` (`high`, `medium`, or `low`), `rationale` (1–2 sentences leading with the specific fact, figure, date, or entity), `suggestion` (`{ rewrite, edits }`), and verifier detail (`fact` or `citation`). For internal verifiers (`math`, `visual`, `logic`), only surfaced issues (`is_issue: true`) appear in `findings[]`; clean checks pass silently.
+Each entry in `findings[]` carries `index`, optional `review_index` (0-based index within the parent review for this verifier; usable as `items[].review_index` with `reviewId` for `fact`, `citation`, `math`, and `logic`, not `visual`), `verifier` (`fact`, `citation`, `math`, `visual`, `logic`), `status` (`completed` or `failed`), `triage` (`fix`, `review`, `ok`, or `not_checked`), `statement`, `positions`, `verdict`, `confidence` (`high`, `medium`, or `low`; `null` on `citation` and `visual` findings), `rationale` (1–2 sentences leading with the specific fact, figure, date, or entity), `suggestion` (`{ rewrite, edits }`), and verifier detail (`fact` or `citation`). For internal verifiers (`math`, `visual`, `logic`), only findings that need attention (`triage` of `fix` or `review`) and failed checks appear in `findings[]`; clean checks pass silently.
 
 Verdicts are directional, not absolute. **Confidence** (`high`, `medium`, `low`) reflects how much the reviewers agreed and how certain each reviewer was — it is separate from the 1–10 `score` shown on full report pages, and is never a probability that a verdict is right. Proposed rewrites (`suggestion.rewrite`) and inline span replacements (`suggestion.edits`) are derived from the check's reasoning and are not independently re-verified; have a reviewer inspect them before applying them automatically.
 
 ### Canonical `findings[].verdict` labels
 
-On node version 2, top-level `passed` summarizes the whole review or check (`true` when `status === "completed"` and `outcome === "clean"`, `false` on `"issues_found"`, `"incomplete"`, or `"unchecked"`, and `null` only while running or after `timeout`, `failed`, or `cancelled`). Individual entries in `findings[]` expose `is_issue` (`boolean`) and `verdict` rather than a per-finding `passed` field:
+On node version 2, top-level `result` and `passed` summarize the whole review or check (`passed` is `true` only when `status === "completed"` and `result === "clean"`, `false` on `"needs_review"`, `"issues_found"`, `"incomplete"`, or `"unchecked"`, and `null` only while running or after `timeout`, `failed`, or `cancelled`). Individual entries in `findings[]` expose `triage` and `verdict` rather than a per-finding `passed` field. `triage` combines the verdict with its confidence: `fix` needs a correction, `review` needs a reviewer's judgment, `ok` checks out, and `not_checked` could not be checked.
 
-| Verifier | `findings[].verdict` values | `finding.is_issue` |
+| Verifier | `findings[].verdict` values | `finding.triage` |
 |---|---|---|
-| Accuracy (`fact`, `math`, `visual`, `logic`) | `Accurate`, `Mostly accurate` | `false` |
-| Accuracy (`fact`, `math`, `visual`, `logic`) | `Mixed`, `Mostly inaccurate`, `Inaccurate` | `true` |
-| Accuracy (`fact`) | `No Public Record` | `true` |
-| Citation (`citation`) | `Supported` | `false` |
-| Citation (`citation`) | `Partly supported` | `false` (`true` when reference details differ) |
-| Citation (`citation`) | `Contradicted`, `Unsupported` | `true` |
-| Citation (`citation`) | `Not checked` | `false` (job `outcome` is `"incomplete"` or `"unchecked"`, so top-level `passed` is `false`) |
+| Accuracy (`fact`, `math`, `logic`) | `Accurate`, `Mostly accurate` | `ok` (`review` when `confidence` is `low`) |
+| Accuracy (`fact`, `math`, `logic`) | `Mixed` | `review` |
+| Accuracy (`fact`, `math`, `logic`) | `Mostly inaccurate`, `Inaccurate` | `fix` (`review` when `confidence` is `low`) |
+| Accuracy (`fact`) | `No Public Record` | `review` |
+| Citation (`citation`, `visual`) | `Supported` | `ok` |
+| Citation (`citation`, `visual`) | `Partly supported` | `review` |
+| Citation (`citation`, `visual`) | `Contradicted`, `Unsupported` | `fix` |
+| Citation (`citation`, `visual`) | `Not checked` | `not_checked` (`review` when `citation.reason` is `inconclusive` or `unclear_pairing`). When every finding is `not_checked`, job `result` is `"unchecked"` and top-level `passed` is `false`. |
+| Any | `null` (failed before reaching a verdict) | `not_checked` (job `result` is `"incomplete"`, so top-level `passed` is `false`) |
 
 *(In the Workbench UI, `Unsupported` expands into specific labels: `Quote not found`, `Not in source`, `Details differ`, `Page not found`, and `DOI not found`.)*
 
-`No Public Record` means no public record in the evidence settles the statement — it is a completed answer, not an error and not a verdict of `Inaccurate`. On both **Review Draft** and **Check Statements**, a `No Public Record` finding sets `is_issue: true` (`outcome: "issues_found"`, top-level `passed: false`) so uncorroborated assertions do not slip past sign-off; inspect `finding.verdict === "No Public Record"` when looping over `findings[]` to route uncorroborated statements separately from inaccurate ones. *(Only legacy v1–1.4 `Verify (Deep)` and `Assess (Fast)` attach a per-claim `passed` where `No Public Record` maps to `null`.)*
+`No Public Record` means no public record in the evidence settles the statement — it is a completed answer, not an error and not a verdict of `Inaccurate`. On both **Review Draft** and **Check Statements**, a `No Public Record` finding sets `triage: "review"` (`result: "needs_review"`, or `"issues_found"` alongside `fix` findings; top-level `passed: false`) so uncorroborated assertions do not slip past sign-off; inspect `finding.verdict === "No Public Record"` when looping over `findings[]` to route uncorroborated statements separately from inaccurate ones. *(Only legacy v1–1.4 `Verify (Deep)` and `Assess (Fast)` attach a per-claim `passed` where `No Public Record` maps to `null`.)*
 
 ### `finding.fact`: Sources, full report link, and warranty coverage
 
@@ -122,7 +133,7 @@ Verdict caching is strictly scoped per account (never shared across customers): 
 
 ### Legacy node versions (1 to 1.4)
 
-Workflows saved on node versions `1` through `1.4` continue to show and run their original resources — **Claim** (`Verify (Deep)`, `Assess (Fast)`, `Extract Claims`), **Verification** (`Get Status`, `Select Claims`, `Submit Batch`, `Get`, `Get Many`, `List Related`, `Delete`, `Cancel`), **Review** (`Review Draft` with legacy `escalate` options, `Check Citations`, `Get Citation Check`, `Cancel Citation Check`), and **Account**. Legacy claim and citation endpoints retain the legacy verdict wire enum (`True`, `Mostly True`, `Mixed`, `Mostly False`, `False`, `No Public Record`), and every legacy check draws from the same unified check pool at **1 check** per checked claim or citation.
+Workflows saved on node versions `1` through `1.4` continue to show and run their original resources — **Claim** (`Verify (Deep)`, `Assess (Fast)`, `Extract Claims`), **Verification** (`Get Status`, `Select Claims`, `Submit Batch`, `Get`, `Get Many`, `List Related`, `Delete`, `Cancel`), **Review** (`Review Draft` with legacy `escalate` options, `Check Citations`, `Get Citation Check`, `Cancel Citation Check`), and **Account**. These operations now route internally onto the canonical `/check` and `/review` endpoints, while saved workflow parameters and output keys stay the same; fields the canonical endpoints do not return, such as `lenz_score`, come back empty or `null`. Two operations are retired and return an error naming their replacement: `Select Claims` and `List Related`. Claim and verification operations keep the legacy verdict labels (`True`, `Mostly True`, `Mixed`, `Mostly False`, `False`, `No Public Record`), and every legacy check draws from the same unified check pool at **1 check** per checked claim or citation.
 
 ## Credentials
 
@@ -168,7 +179,7 @@ Check an AI-generated article, report, or client deliverable before publishing o
 
 1. Add a **Lenz** node (`Resource`: **Review**, `Operation`: **Review Draft**), set **Draft** to `{{ $json.body }}`, and adjust **Options → Max Checks** (default `30`) or **Suggest Edits** if needed.
 2. Add an **IF** node checking `{{ $json.status }}` **equals** `completed` first. Non-terminal or failed runs (`timeout`, `failed`, `cancelled`) carry `passed: null`, which a bare boolean check would misread as a failed draft.
-3. On the `true` branch, check `{{ $json.passed }}` **is true**. When `false`, loop over `{{ $json.findings }}` filtered to `finding.is_issue === true` to send each flagged statement, its `verdict`, `rationale`, `fact.sources`, `fact.url`, and `suggestion.rewrite` to your team.
+3. On the `true` branch, check `{{ $json.passed }}` **is true**. When `false`, loop over `{{ $json.findings }}` filtered to `finding.triage === "fix" || finding.triage === "review"` to send each flagged statement, its `verdict`, `rationale`, `fact.sources`, `fact.url`, and `suggestion.rewrite` to your team.
 4. If `{{ $json.unchecked.length }}` is above `0` and you want overflow items checked too, filter `unchecked[]` by `verifier` (`"fact"` or `"citation"`; skip `"visual"`) and pass each group (up to `20` items per call) to **Check → Check Statements** with the matching **Verifier**, **Review ID** set to `{{ $json.review_id }}`, and each item's `review_index` set to `unchecked[i].index`.
 
 ### 2. Targeted statement verification (`Check → Check Statements`)

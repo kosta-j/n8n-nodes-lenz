@@ -369,11 +369,13 @@ describe('Phase 4: repo-local endpoint ratchet (targeting n8n 1.0)', () => {
 		expect(src).not.toMatch(/withLegacyCitecheckPassed/);
 	});
 
-	it('never builds or sends deprecated request fields escalate or max_citations', () => {
+	it('never builds or sends deprecated request fields escalate, max_citations, suggest_rewrite, or view=issues', () => {
 		expect(src).not.toMatch(/body\.escalate\s*=/);
 		expect(src).not.toMatch(/fields\.escalate\s*=/);
 		expect(src).not.toMatch(/body\.max_citations\s*=/);
 		expect(src).not.toMatch(/fields\.max_citations\s*=/);
+		expect(src).not.toMatch(/\bsuggest_rewrite\b/);
+		expect(src).not.toMatch(/view\s*:\s*['"`]issues['"`]/);
 		expect(src).not.toMatch(/function reviewPolicy\b/);
 	});
 
@@ -466,8 +468,9 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(calls[0].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Paris is in France.' }],
-			suggest_rewrite: true,
+			suggest_edits: true,
 		});
+		expect(calls[0].body).not.toHaveProperty('suggest_rewrite');
 		expect(calls[1].url).toBe('/checks/chk_assess');
 		expect(output[0]).toMatchObject({
 			status: 'ok',
@@ -497,9 +500,10 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(verifyAsync.calls[0].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Water boils at 100C.' }],
-			suggest_rewrite: true,
+			suggest_edits: true,
 			wait: false,
 		});
+		expect(verifyAsync.calls[0].body).not.toHaveProperty('suggest_rewrite');
 		expect(verifyAsync.output[0]).toMatchObject({
 			status: 'queued',
 			task_id: 'chk_v1',
@@ -516,8 +520,9 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 			verifier: 'fact',
 			items: [{ statement: 'Claim A' }, { statement: 'Claim B' }],
 			wait: false,
-			suggest_rewrite: true,
+			suggest_edits: true,
 		});
+		expect(batchRes.calls[0].body).not.toHaveProperty('suggest_rewrite');
 		expect(batchRes.output).toHaveLength(2);
 		expect(batchRes.output[0]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1:0', claim_text: 'Claim A' });
 		expect(batchRes.output[1]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1:1', claim_text: 'Claim B' });
@@ -682,5 +687,69 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(certRes.calls[0].method).toBe('GET');
 		expect(certRes.calls[0].url).toBe('/certificates/cert_1');
 		expect(certRes.output[0]).toEqual({ certificate_id: 'cert_1', signature: 'sig_abc', verdict: 'Accurate' });
+	});
+
+	it('getReview issuesOnly sends repeatable triage array (fix, review, not_checked) with arrayFormat=repeat and never view=issues', async () => {
+		const { calls } = await runNode(
+			{ operation: 'getReview', reviewId: 'rev_issues', issuesOnly: true },
+			() => ({
+				review_id: 'rev_issues',
+				status: 'completed',
+				result: 'issues_found',
+				findings: [],
+			}),
+			2,
+		);
+		expect(calls[0].url).toBe('/reviews/rev_issues');
+		expect(calls[0].qs).toEqual({ triage: ['fix', 'review', 'not_checked'] });
+		expect(calls[0].qs).not.toHaveProperty('view');
+		expect(calls[0].arrayFormat).toBe('repeat');
+	});
+
+	it('canonical check sends suggest_edits (never suggest_rewrite) when saved suggestRewrite parameter is enabled', async () => {
+		const { calls } = await runNode(
+			{
+				operation: 'check',
+				verifier: 'fact',
+				items: { item: [{ statement: 'Water boils at 100C.' }] },
+				suggestRewrite: true,
+				waitForCompletion: false,
+			},
+			() => ({ check_id: 'chk_edits', status: 'queued' }),
+			2,
+		);
+		expect(calls[0].url).toBe('/check');
+		expect(calls[0].body).toEqual({
+			verifier: 'fact',
+			items: [{ statement: 'Water boils at 100C.' }],
+			wait: false,
+			suggest_edits: true,
+		});
+		expect(calls[0].body).not.toHaveProperty('suggest_rewrite');
+	});
+
+	it('listReviews forwards optional status and created_after filters from reviewFilters', async () => {
+		const { calls, output } = await runNode(
+			{
+				operation: 'listReviews',
+				limit: 10,
+				reviewFilters: { status: 'failed', createdAfter: '2026-10-11T00:00:00Z' },
+			},
+			() => ({
+				items: [{ review_id: 'rev_fail', status: 'failed', result: null }],
+				total: 1,
+				page: 1,
+				page_size: 10,
+			}),
+			2,
+		);
+		expect(calls[0].url).toBe('/reviews');
+		expect(calls[0].qs).toEqual({
+			page: 1,
+			page_size: 10,
+			status: 'failed',
+			created_after: '2026-10-11T00:00:00Z',
+		});
+		expect(output[0]).toMatchObject({ review_id: 'rev_fail', passed: null });
 	});
 });

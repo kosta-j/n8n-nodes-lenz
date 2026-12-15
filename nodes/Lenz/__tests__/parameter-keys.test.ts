@@ -241,13 +241,17 @@ describe('Review resource parameter keys (saved in 0.8.0 workflows)', () => {
 		});
 	});
 
-	it('canonical listChecks, deleteCheck, listCertificates, and getCertificate expose expected keys', () => {
+	it('canonical listReviews, listChecks, deleteCheck, listCertificates, and getCertificate expose expected keys', () => {
+		expect(names('listReviews')).toEqual(expect.arrayContaining(['returnAll', 'limit', 'reviewFilters']));
 		expect(names('listChecks')).toEqual(expect.arrayContaining(['returnAll', 'limit', 'checkFilters']));
 		expect(names('deleteCheck')).toEqual(expect.arrayContaining(['checkId']));
 		expect(names('listCertificates')).toEqual(
 			expect.arrayContaining(['returnAll', 'limit', 'certificateFilters']),
 		);
 		expect(names('getCertificate')).toEqual(expect.arrayContaining(['certificateId']));
+		expect(names('check')).toEqual(expect.arrayContaining(['suggestRewrite']));
+		expect(names('assess')).toEqual(expect.arrayContaining(['suggestRewrite']));
+		expect(collectionKeys('reviewFilters')).toEqual(['createdAfter', 'status']);
 		expect(collectionKeys('checkFilters')).toEqual(['createdAfter', 'reviewId', 'status', 'verifier']);
 		expect(collectionKeys('certificateFilters')).toEqual([
 			'checkId',

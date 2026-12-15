@@ -330,7 +330,7 @@ describe('Lenz node - Assess (Fast)', () => {
 			for (const row of claims) expect('suggested_rewrite' in row).toBe(false);
 		});
 
-		it('asks for suggest_rewrite and passes each row\'s rewrite on, null where there is none', async () => {
+		it('asks for suggest_edits and passes each row\'s rewrite on, null where there is none', async () => {
 			const { calls, output } = await runNode(
 				{ operation: 'assess', text: 'some text', suggestRewrite: true },
 				() => rows,
@@ -338,7 +338,7 @@ describe('Lenz node - Assess (Fast)', () => {
 			expect(calls[0].body).toEqual({
 				verifier: 'fact',
 				items: [{ statement: 'some text' }],
-				suggest_rewrite: true,
+				suggest_edits: true,
 			});
 			const claims = (output[0].json as IDataObject).claims as IDataObject[];
 			expect(claims.map((c) => c.suggested_rewrite)).toEqual(['The Eiffel Tower is in Paris.', null, null]);
@@ -1015,7 +1015,7 @@ describe('Lenz node - Verify (Deep) routed onto POST /check', () => {
 		expect(submit?.body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Some claim' }],
-			suggest_rewrite: true,
+			suggest_edits: true,
 			webhook_url: 'https://hooks.example/lenz',
 			visibility: 'unlisted',
 		});
@@ -1196,7 +1196,7 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 				verifier: 'fact',
 				items: [{ statement: 'Claim one' }, { statement: 'Claim two' }],
 				wait: false,
-				suggest_rewrite: true,
+				suggest_edits: true,
 			});
 			return { check_id: 'chk_batch_1', status: 'queued' };
 		};
@@ -1310,21 +1310,21 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			verifier: 'fact',
 			items: [{ statement: 'Public-link claim' }],
 			wait: false,
-			suggest_rewrite: true,
+			suggest_edits: true,
 			visibility: 'unlisted',
 		});
 		expect(calls[1].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Confidential claim' }],
 			wait: false,
-			suggest_rewrite: true,
+			suggest_edits: true,
 			visibility: 'private',
 		});
 		expect(calls[2].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Spanish claim' }],
 			wait: false,
-			suggest_rewrite: true,
+			suggest_edits: true,
 			visibility: 'unlisted',
 			language: 'es',
 		});
@@ -1382,7 +1382,7 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			verifier: 'fact',
 			items: [{ statement: 'Claim one' }, { statement: 'Claim two' }, { statement: '42' }],
 			wait: false,
-			suggest_rewrite: true,
+			suggest_edits: true,
 			language: 'fr',
 			webhook_url: 'https://example.com/hook',
 			visibility: 'private',
@@ -4240,18 +4240,43 @@ describe('Lenz node - Review', () => {
 		expect(output[0].json).toEqual({ skipped: true, reason: 'empty_input' });
 	});
 
-	it('Get Review fetches by id, with view=issues when asked', async () => {
+	it('Get Review fetches by id, using repeatable canonical ?triage= params when Issues Only is enabled', async () => {
 		const { output, calls } = await runNode(
 			{ operation: 'getReview', reviewId: ' rev/1 ', issuesOnly: true },
 			() => completedReview('clean'),
 		);
 		expect(calls[0].url).toBe('/reviews/rev%2F1');
-		expect(calls[0].qs).toEqual({ view: 'issues' });
+		expect(calls[0].qs).toEqual({ triage: ['fix', 'review', 'not_checked'] });
+		expect(calls[0].qs).not.toHaveProperty('view');
+		expect(calls[0].arrayFormat).toBe('repeat');
 		expect((output[0].json as IDataObject).passed).toBe(true);
 	});
 });
 
 describe('Lenz node - Get Many Reviews', () => {
+	it('forwards optional status and created_after filters on GET /reviews', async () => {
+		const { output, calls } = await runNode(
+			{
+				operation: 'listReviews',
+				limit: 5,
+				reviewFilters: { status: 'completed', createdAfter: '2026-10-01T00:00:00Z' },
+			},
+			() => ({
+				items: [{ review_id: 'rev_filtered', status: 'completed', result: 'clean' }],
+				total: 1,
+				page: 1,
+				page_size: 5,
+			}),
+		);
+		expect(calls[0].url).toBe('/reviews');
+		expect(calls[0].qs).toEqual({
+			page: 1,
+			page_size: 5,
+			status: 'completed',
+			created_after: '2026-10-01T00:00:00Z',
+		});
+		expect(output[0].json).toMatchObject({ review_id: 'rev_filtered', passed: true });
+	});
 	it('returns each listed review as its own item, honouring the limit', async () => {
 		const responder: Responder = (options) => {
 			expect(options.url).toBe('/reviews');
@@ -6584,10 +6609,11 @@ describe('Lenz node - Unified Verifiers & Findings (version 2)', () => {
 			items: [{ statement: 'The Eiffel Tower is 330 metres tall.', context: 'Paris landmarks' }],
 			context: 'Shared disambiguation',
 			exclude_sources: ['acme.com', 'https://example.com/self', '10.1038/nature12373'],
-			suggest_rewrite: true,
+			suggest_edits: true,
 			language: 'en',
 			visibility: 'private',
 		});
+		expect(calls[0].body).not.toHaveProperty('suggest_rewrite');
 		expect(calls[0].body).not.toHaveProperty('depth');
 		expect(output[0].json).toMatchObject({
 			passed: true,
