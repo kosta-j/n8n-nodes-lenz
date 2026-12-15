@@ -497,6 +497,7 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(verifyAsync.calls[0].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Water boils at 100C.' }],
+			suggest_rewrite: true,
 			wait: false,
 		});
 		expect(verifyAsync.output[0]).toMatchObject({
@@ -515,6 +516,7 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 			verifier: 'fact',
 			items: [{ statement: 'Claim A' }, { statement: 'Claim B' }],
 			wait: false,
+			suggest_rewrite: true,
 		});
 		expect(batchRes.output).toHaveLength(2);
 		expect(batchRes.output[0]).toMatchObject({ batch_id: 'chk_b1', check_id: 'chk_b1', task_id: 'chk_b1:0', claim_text: 'Claim A' });

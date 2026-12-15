@@ -1116,10 +1116,10 @@ function toLegacyVerdict(verdict: unknown): string | null {
 // Legacy verifyBatch encodes per-claim identity as "<check_id>:<index>" when a
 // batch submits multiple claims under one canonical check_id, so saved
 // Submit Batch -> Get Status workflows resolve each claim's own finding.
-function splitCheckTaskId(rawId: string): { checkId: string; findingIndex: number } {
+function splitCheckTaskId(rawId: string): { checkId: string; findingIndex: number; indexed: boolean } {
 	const match = /^([^:]+):(\d+)$/.exec(rawId);
-	if (!match) return { checkId: rawId, findingIndex: 0 };
-	return { checkId: match[1], findingIndex: Number(match[2]) };
+	if (!match) return { checkId: rawId, findingIndex: 0, indexed: false };
+	return { checkId: match[1], findingIndex: Number(match[2]), indexed: true };
 }
 
 // Map a canonical CheckOut (POST /check or GET /checks/{id}) into the output
@@ -1131,13 +1131,19 @@ function mapCheckToLegacyVerify(
 	nodeVersion: number,
 	findingIndex = 0,
 ): IDataObject {
-	const checkId = (check.check_id as string) || splitCheckTaskId(id).checkId;
+	const parsedId = splitCheckTaskId(id);
+	const checkId = (check.check_id as string) || parsedId.checkId;
+	const verificationId = parsedId.indexed ? `${checkId}:${findingIndex}` : checkId;
 	const state = check.status as string;
 
 	if (state === 'completed') {
 		const findings = Array.isArray(check.findings) ? (check.findings as IDataObject[]) : [];
-		const finding = (findings.find((f) => f && f.index === findingIndex) ??
-			findings[findingIndex]) as IDataObject | undefined;
+		const hasIndexedFindings = findings.some((f) => f && typeof f.index === 'number');
+		const finding = (
+			hasIndexedFindings
+				? findings.find((f) => f && f.index === findingIndex)
+				: findings[findingIndex]
+		) as IDataObject | undefined;
 		if (!finding) {
 			if (check.failure && typeof check.failure === 'object') {
 				return {
@@ -1145,7 +1151,7 @@ function mapCheckToLegacyVerify(
 					passed: null,
 					task_id: id,
 					check_id: checkId,
-					verification_id: checkId,
+					verification_id: verificationId,
 					...failureFields(check),
 				};
 			}
@@ -1162,7 +1168,7 @@ function mapCheckToLegacyVerify(
 				claim: '',
 				presumed_intent: '',
 				citations: [],
-				verification_id: checkId,
+				verification_id: verificationId,
 				check_id: checkId,
 				url: null,
 				visibility: '',
@@ -1179,7 +1185,7 @@ function mapCheckToLegacyVerify(
 				passed: null,
 				task_id: id,
 				check_id: checkId,
-				verification_id: checkId,
+				verification_id: verificationId,
 				...failureFields(finding),
 			};
 		}
@@ -1200,7 +1206,7 @@ function mapCheckToLegacyVerify(
 			claim: finding.statement ?? '',
 			presumed_intent: '',
 			citations: mapCitations(fact.sources),
-			verification_id: checkId,
+			verification_id: verificationId,
 			check_id: checkId,
 			url: fact.url ?? null,
 			visibility: '',
@@ -1221,7 +1227,7 @@ function mapCheckToLegacyVerify(
 			passed: null,
 			task_id: id,
 			check_id: checkId,
-			verification_id: checkId,
+			verification_id: verificationId,
 			...failureFields(check),
 		};
 	}
@@ -1527,15 +1533,77 @@ function withLegacyCitationOutput(job: IDataObject, citecheckId: string): IDataO
 		typeof stats.failed === 'number'
 			? stats.failed
 			: citationFindings.filter((f) => f.status === 'failed').length;
+	const citationsUnchecked =
+		typeof stats.unchecked === 'number'
+			? stats.unchecked
+			: unchecked.filter((u) => u && typeof u === 'object' && u.verifier === 'citation').length;
+
+	const legacyCitations = citationFindings.map((f) => {
+		const cit = asObject(f.citation);
+		const positions = Array.isArray(f.positions) ? (f.positions as IDataObject[]) : [];
+		const flagged = f.triage === 'fix' || f.triage === 'review';
+		const verdictLower = typeof f.verdict === 'string' ? f.verdict.toLowerCase().replace(/\s+/g, '_') : null;
+		return {
+			index: f.index,
+			reference: cit.reference ?? null,
+			cited_url: cit.cited_url ?? cit.source_url ?? null,
+			doi: cit.doi ?? null,
+			statement: f.statement ?? '',
+			quotes: Array.isArray(cit.quotes) ? cit.quotes : [],
+			position: positions[0] ?? null,
+			result: {
+				finding: cit.reason ?? verdictLower,
+				source: 'support',
+				flagged,
+			},
+			check: {
+				status: f.status,
+				verdict: f.verdict ?? null,
+				confidence: f.confidence ?? null,
+				page_read: cit.page_read ?? null,
+				page_title: cit.page_title ?? null,
+				source_url: cit.source_url ?? cit.cited_url ?? null,
+				snippet: cit.snippet ?? null,
+				rationale: typeof f.rationale === 'string' ? f.rationale : null,
+				unchecked_reason: cit.reason ?? null,
+				failure: f.failure ?? null,
+			},
+		};
+	});
+
+	const legacyCitationIssues = legacyCitations
+		.filter((_, idx) => {
+			const f = citationFindings[idx];
+			return f.triage === 'fix' || f.triage === 'review';
+		})
+		.map((entry) => ({
+			citation_index: entry.index,
+			reference: entry.reference,
+			cited_url: entry.cited_url,
+			doi: entry.doi,
+			statement: entry.statement,
+			quotes: entry.quotes,
+			position: entry.position,
+			result: entry.result,
+			check: entry.check,
+		}));
+
 	return {
 		...base,
 		...(typeof base.result === 'string' ? { outcome: base.result } : {}),
-		citations: citationFindings,
-		citation_issues: citationFindings.filter((f) => f.triage === 'fix' || f.triage === 'review'),
+		citations: legacyCitations,
+		citation_issues: legacyCitationIssues,
 		summary: {
-			citations_checked: citationsChecked,
-			citations_failed: citationsFailed,
+			citations_found: citationsChecked + citationsFailed + citationsUnchecked,
+			citations_selected: citationsChecked + citationsFailed,
+			citation_limit_exceeded: citationLimitReached,
 			citation_limit_reached: citationLimitReached,
+			citation_checks: {
+				checked: citationsChecked,
+				unchecked: citationsUnchecked,
+				failed: citationsFailed,
+			},
+			citation_issues: legacyCitationIssues.length,
 		},
 	};
 }
@@ -4296,6 +4364,7 @@ export class Lenz implements INodeType {
 			// The same, for a batch Lenz accepted (Submit Batch, Select Claims):
 			// its tasks may already be running and charged.
 			let pendingBatchId = '';
+			const pendingBatchCheckIds: string[] = [];
 			try {
 				const operation = this.getNodeParameter('operation', itemIndex) as string;
 				const language = (this.getNodeParameter('language', itemIndex, '') as string) || undefined;
@@ -4353,6 +4422,7 @@ export class Lenz implements INodeType {
 					const submitBody: IDataObject = {
 						verifier: 'fact',
 						items: [{ statement: claim }],
+						suggest_rewrite: true,
 					};
 					if (!waitForCompletion) {
 						submitBody.wait = false;
@@ -4466,7 +4536,17 @@ export class Lenz implements INodeType {
 						});
 						continue;
 					}
-					const { checkId } = splitCheckTaskId(taskId);
+					const { checkId, indexed } = splitCheckTaskId(taskId);
+					if (indexed) {
+						throw new NodeOperationError(
+							this.getNode(),
+							`Cannot cancel a single claim from a multi-claim check (${checkId}).`,
+							{
+								itemIndex,
+								description: `Use Cancel Check (Check resource) with check_id ${checkId} to stop the entire batch check.`,
+							},
+						);
+					}
 					const cancelled = await lenzRequest('POST', `/checks/${encodeURIComponent(checkId)}/cancel`);
 					responseData = {
 						...withPassed(cancelled),
@@ -4524,6 +4604,7 @@ export class Lenz implements INodeType {
 							verifier: 'fact',
 							items: group.rows.map((r) => ({ statement: r.text })),
 							wait: false,
+							suggest_rewrite: true,
 						};
 						if (group.language) {
 							body.language = group.language;
@@ -4548,6 +4629,7 @@ export class Lenz implements INodeType {
 							firstBatchId = checkId;
 							pendingBatchId = checkId;
 						}
+						pendingBatchCheckIds.push(checkId);
 						acceptedJobs.push(`check_id ${checkId}`);
 						const status = (accepted.status as string) ?? 'queued';
 						group.rows.forEach((row, groupIdx) => {
@@ -4788,7 +4870,17 @@ export class Lenz implements INodeType {
 						});
 						continue;
 					}
-					const { checkId } = splitCheckTaskId(verificationId);
+					const { checkId, indexed } = splitCheckTaskId(verificationId);
+					if (indexed) {
+						throw new NodeOperationError(
+							this.getNode(),
+							`Cannot delete a single claim from a multi-claim check (${checkId}).`,
+							{
+								itemIndex,
+								description: `Use Delete Check (Check resource) with check_id ${checkId} to delete the entire batch check.`,
+							},
+						);
+					}
 					responseData = await lenzRequest('DELETE', `/checks/${encodeURIComponent(checkId)}`);
 				} else if (operation === 'listVerifications') {
 					const returnAll = this.getNodeParameter('returnAll', itemIndex, false) as boolean;
@@ -5795,6 +5887,9 @@ export class Lenz implements INodeType {
 					}
 					if (pendingBatchId) {
 						json.batch_id = pendingBatchId;
+					}
+					if (pendingBatchCheckIds.length > 0) {
+						json.accepted_check_ids = pendingBatchCheckIds;
 					}
 					const status = statusCodeOf(error);
 					if (status !== undefined) {

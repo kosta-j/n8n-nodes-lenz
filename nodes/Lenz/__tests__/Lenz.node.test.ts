@@ -1015,6 +1015,7 @@ describe('Lenz node - Verify (Deep) routed onto POST /check', () => {
 		expect(submit?.body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Some claim' }],
+			suggest_rewrite: true,
 			webhook_url: 'https://hooks.example/lenz',
 			visibility: 'unlisted',
 		});
@@ -1195,6 +1196,7 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 				verifier: 'fact',
 				items: [{ statement: 'Claim one' }, { statement: 'Claim two' }],
 				wait: false,
+				suggest_rewrite: true,
 			});
 			return { check_id: 'chk_batch_1', status: 'queued' };
 		};
@@ -1244,8 +1246,47 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			expect(opts.url).toBe('/checks/chk_batch_1');
 			return checkBody;
 		});
-		expect(first.output[0].json).toMatchObject({ claim: 'Claim one', verdict: 'True', passed: true });
-		expect(second.output[0].json).toMatchObject({ claim: 'Claim two', verdict: 'False', passed: false });
+		expect(first.output[0].json).toMatchObject({
+			claim: 'Claim one',
+			verdict: 'True',
+			passed: true,
+			verification_id: 'chk_batch_1:0',
+			check_id: 'chk_batch_1',
+		});
+		expect(second.output[0].json).toMatchObject({
+			claim: 'Claim two',
+			verdict: 'False',
+			passed: false,
+			verification_id: 'chk_batch_1:1',
+			check_id: 'chk_batch_1',
+		});
+
+		// Passing the polled composite verification_id into getVerification resolves the exact claim
+		const fetchedSecond = await runNode({ operation: 'getVerification', verificationId: 'chk_batch_1:1' }, (opts) => {
+			expect(opts.url).toBe('/checks/chk_batch_1');
+			return checkBody;
+		});
+		expect(fetchedSecond.output[0].json).toMatchObject({
+			claim: 'Claim two',
+			verdict: 'False',
+			verification_id: 'chk_batch_1:1',
+		});
+
+		// Missing finding index does not substitute another claim's verdict
+		const partialFindings = await runNode({ operation: 'verifyStatus', taskId: 'chk_batch_1:0' }, () => ({
+			check_id: 'chk_batch_1',
+			status: 'completed',
+			findings: [{ index: 1, verifier: 'fact', status: 'completed', statement: 'Claim two', verdict: 'Inaccurate' }],
+		}));
+		expect(partialFindings.output[0].json).toMatchObject({ verdict: null, passed: null, claim: '' });
+
+		// Cancel Verification and Delete Verification refuse indexed multi-claim IDs instead of mutating sibling claims
+		await expect(
+			runNode({ operation: 'cancelVerification', taskId: 'chk_batch_1:1' }, noCall),
+		).rejects.toThrow(/Cannot cancel a single claim from a multi-claim check/);
+		await expect(
+			runNode({ operation: 'deleteVerification', verificationId: 'chk_batch_1:1' }, noCall),
+		).rejects.toThrow(/Cannot delete a single claim from a multi-claim check/);
 	});
 
 	it('splits batches when per-row visibility or language differs so private rows are never widened to unlisted', async () => {
@@ -1269,18 +1310,21 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			verifier: 'fact',
 			items: [{ statement: 'Public-link claim' }],
 			wait: false,
+			suggest_rewrite: true,
 			visibility: 'unlisted',
 		});
 		expect(calls[1].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Confidential claim' }],
 			wait: false,
+			suggest_rewrite: true,
 			visibility: 'private',
 		});
 		expect(calls[2].body).toEqual({
 			verifier: 'fact',
 			items: [{ statement: 'Spanish claim' }],
 			wait: false,
+			suggest_rewrite: true,
 			visibility: 'unlisted',
 			language: 'es',
 		});
@@ -1290,6 +1334,34 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			'Spanish claim',
 		]);
 		expect(output[1].json.check_id).toBe('chk_g2');
+	});
+
+	it('retains all accepted check IDs when a split batch partially fails under Continue On Fail', async () => {
+		let seq = 0;
+		const { output } = await runNode(
+			{
+				operation: 'verifyBatch',
+				visibility: 'unlisted',
+				batchClaims: {
+					claim: [
+						{ text: 'Claim 1' },
+						{ text: 'Claim 2', visibility: 'private' },
+						{ text: 'Claim 3', language: 'es' },
+					],
+				},
+			},
+			() => {
+				seq += 1;
+				if (seq === 3) throw apiError(402, { code: 'no_credits', detail: 'Out of checks.' });
+				return { check_id: `chk_part_${seq}`, status: 'queued' };
+			},
+			true,
+		);
+		expect(output[0].json).toMatchObject({
+			batch_id: 'chk_part_1',
+			accepted_check_ids: ['chk_part_1', 'chk_part_2'],
+			status_code: 402,
+		});
 	});
 
 	it('sends batch-wide webhook_url, visibility, and language without deprecated depth', async () => {
@@ -1310,6 +1382,7 @@ describe('Lenz node - Submit Verify Batch routed onto POST /check', () => {
 			verifier: 'fact',
 			items: [{ statement: 'Claim one' }, { statement: 'Claim two' }, { statement: '42' }],
 			wait: false,
+			suggest_rewrite: true,
 			language: 'fr',
 			webhook_url: 'https://example.com/hook',
 			visibility: 'private',
@@ -6242,8 +6315,26 @@ describe('Lenz node - canonical check, certificate, and review verifiers capabil
 				warnings: [{ code: 'limit_exceeded', verifier: 'citation' }],
 				unchecked: [{ verifier: 'citation', index: 2, statement: 'Extra', citation: 'https://x.example' }],
 				findings: [
-					{ index: 0, verifier: 'citation', status: 'completed', triage: 'ok', statement: 'A', verdict: 'Supported' },
-					{ index: 1, verifier: 'citation', status: 'completed', triage: 'fix', statement: 'B', verdict: 'Contradicted' },
+					{
+						index: 0,
+						verifier: 'citation',
+						status: 'completed',
+						triage: 'ok',
+						statement: 'A',
+						verdict: 'Supported',
+						rationale: 'Page supports A.',
+						citation: { reference: 'Ref A', cited_url: 'https://a.example', page_title: 'Page A' },
+					},
+					{
+						index: 1,
+						verifier: 'citation',
+						status: 'completed',
+						triage: 'fix',
+						statement: 'B',
+						verdict: 'Contradicted',
+						rationale: 'Page contradicts B.',
+						citation: { reference: 'Ref B', cited_url: 'https://b.example', reason: 'contradicted' },
+					},
 				],
 			}),
 		);
@@ -6252,13 +6343,22 @@ describe('Lenz node - canonical check, certificate, and review verifiers capabil
 			citecheck_id: 'chk_rich',
 			outcome: 'issues_found',
 			summary: {
-				citations_checked: 2,
-				citations_failed: 0,
+				citations_found: 3,
+				citations_selected: 2,
+				citation_limit_exceeded: true,
 				citation_limit_reached: true,
+				citation_checks: { checked: 2, unchecked: 1, failed: 0 },
+				citation_issues: 1,
 			},
 		});
-		expect((richCheck.output[0].json.citations as IDataObject[])).toHaveLength(2);
-		expect((richCheck.output[0].json.citation_issues as IDataObject[])).toHaveLength(1);
+		const legacyCitations = richCheck.output[0].json.citations as IDataObject[];
+		const legacyIssues = richCheck.output[0].json.citation_issues as IDataObject[];
+		expect(legacyCitations).toHaveLength(2);
+		expect((legacyCitations[0].check as IDataObject).rationale).toBe('Page supports A.');
+		expect(legacyCitations[0].cited_url).toBe('https://a.example');
+		expect(legacyIssues).toHaveLength(1);
+		expect(legacyIssues[0].citation_index).toBe(1);
+		expect((legacyIssues[0].check as IDataObject).rationale).toBe('Page contradicts B.');
 
 		// When /checks/{id} returns 404 and /reviews/{id} fails with 503, preserve the 503 (not the 404)
 		const fallback503Get = await runNode(
