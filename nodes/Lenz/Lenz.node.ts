@@ -140,7 +140,7 @@ function statedWaitSeconds(body: IDataObject): number | undefined {
 	// walking the caught error finds no header anywhere on it. A header
 	// fallback here would be code that can never run.
 	// And `retry_after_seconds`, this node's name for the per-account in-flight
-	// cap on /review and /citecheck (429 review_in_flight / citecheck_in_flight).
+	// cap on /review and /check (429 review_in_flight / check_in_flight).
 	for (const raw of [body.retry_after, body.reset_in_seconds, body.retry_after_seconds]) {
 		const seconds = Number(raw);
 		if (Number.isFinite(seconds) && seconds > 0) {
@@ -344,7 +344,7 @@ const REVIEW_MAX_CHECKS_DEFAULT = 30;
 // How many earlier accepted IDs a hard failure names (see earlierJobsNote).
 const EARLIER_JOBS_SHOWN = 100;
 
-// Server-side cap on POST /verify/batch and POST /verify/{task_id}/select.
+// Server-side cap on statements per POST /check batch.
 const BATCH_MAX_CLAIMS = 20;
 
 // Server-side cap on the /extract `focus` hint. Measured after whitespace is
@@ -418,7 +418,7 @@ function parseExcludeSourcesList(raw: string): string[] {
 	return entries;
 }
 
-// GET /verifications is paginated; 100 is the largest page the API allows.
+// GET /checks, GET /reviews, and GET /certificates are paginated; 100 is the largest page the API allows.
 const MAX_PAGE_SIZE = 100;
 
 // `passed` for a verdict label. 'No Public Record' and 'Not checked' are
@@ -1011,29 +1011,6 @@ function parseSuppliedSources(rawSources: unknown): IDataObject[] {
 	return parsed;
 }
 
-// The claims a paused task offers, passed through as the API sent them, with
-// `text` (this node's name for an option's claim) filled in from `claim`, so a
-// workflow reading `text` keeps resolving.
-function offeredClaims(raw: unknown): IDataObject[] {
-	if (!Array.isArray(raw)) return [];
-	return raw.map((entry) => {
-		const option = asObject(entry);
-		return entry && typeof entry === 'object' && option.claim !== undefined
-			? { ...option, text: option.claim }
-			: (entry as IDataObject);
-	});
-}
-
-// The one needs_input reason is multi_claim, resolved with the Select Claims
-// operation. Any other reason gets a generic message rather than a next step
-// the API may not honour.
-function needsInputMessage(reason?: string): string {
-	if (reason === 'multi_claim') {
-		return 'The text contains several distinct claims. Pick one or more of "claims" and run the Select Claims operation with this task ID.';
-	}
-	return 'This verification needs caller input before it can continue.';
-}
-
 // The API's word for "nothing here can be checked". This node's own outputs
 // say `not_a_claim` (Verify, Extract) and `no_claim` (Assess, reviews) for it.
 const NO_CHECKABLE_CODE = 'no_checkable_claim';
@@ -1102,141 +1079,161 @@ function modifiedAtOf(result: IDataObject): string | null {
 	return day(completed) > day(created) ? asText(result.completed_at) : null;
 }
 
-function mapCompletedVerification(result: IDataObject, includeAudit: boolean): IDataObject {
-	const sources = result.sources;
-	const mapped: IDataObject = {
-		status: 'completed',
-		passed: isPassingVerdict((result.verdict ?? null) as string | undefined),
-		verdict: result.verdict ?? null,
-		confidence: result.confidence ?? null,
-		lenz_score: result.lenz_score ?? null,
-		key_finding: result.key_finding ?? '',
-		executive_summary: result.executive_summary ?? '',
-		// A suggested rewrite of `claim` that the verification's findings
-		// support. It has NOT been verified itself: a person reviews it before
-		// using it. The API sends null for a true claim, when no correction is
-		// established, and on verifications that predate the field (where the
-		// key is absent); all of those read '' here, like key_finding, so an IF
-		// node's "is empty" holds either way. The name matches the API, both
-		// SDKs and the Zapier app, and is a public contract: never rename it.
-		suggested_rewrite: typeof result.suggested_rewrite === 'string' ? result.suggested_rewrite : '',
-		warnings: result.warnings ?? [],
-		claim: result.claim ?? '',
-		presumed_intent: result.presumed_intent ?? '',
-		citations: mapCitations(sources),
-		verification_id: result.verification_id ?? null,
-		url: result.url ?? null,
-		visibility: result.visibility ?? '',
-		// The depth this verdict was actually PRODUCED with, which is not
-		// always the depth that was requested: a low request served from an
-		// existing standard verdict reads 'standard' here and is still
-		// charged the low price. Surfaced because without it there is no way
-		// to tell how much evidence is behind the answer.
-		depth: result.depth ?? '',
-		language: result.language ?? '',
-		created_at: result.created_at ?? '',
-		modified_at: modifiedAtOf(result),
-	};
-	if (includeAudit) {
-		mapped.audit = result.audit ?? {};
-	}
-	return mapped;
-}
-
 /**
- * The explanatory half of a failed verification.
+ * The explanatory half of a failed check or finding.
  *
  * failure_class is a closed set (upstream_unavailable | invalid_input |
- * cancelled | internal; the older shape may also say insufficient_evidence);
- * retryable is true only for upstream_unavailable. The failure `code` of the
- * newer shape is one of no_checkable_claim | upstream_unavailable | internal |
- * cancelled; the older shape names where the pipeline stopped (research_empty,
- * framing_failed, ...). Both are absent on rows written before 2026-08 —
- * explicit fields (not just the prose message) so an IF node can branch.
- *
- * Shared so a failure reads the same whether it arrives from the poll loop,
- * from Get Status, or from a stored record fetched by Get.
+ * cancelled | internal); retryable is true only for upstream_unavailable.
+ * Shared so a failure reads the same across legacy verify/verifyStatus/getVerification.
  */
 function failureFields(record: IDataObject): IDataObject {
-	// Read from the `failure` block { code, detail, failure_class, retryable }.
-	// `??` throughout: an empty string is a value.
 	const failure = asObject(record.failure);
 	const code = failure.code;
 	const detail = failure.detail ?? code ?? 'unknown';
 	return {
-		// The block's word for nothing-to-check is `no_checkable_claim`; this
-		// node has always said `not_a_claim` there, and workflows branch on it.
 		failure_reason: isNoCheckable(code) ? 'not_a_claim' : (code ?? ''),
 		failure_class: failure.failure_class ?? '',
 		retryable: failure.retryable ?? null,
 		message: 'Verification failed: ' + String(detail),
-		// True when the input held nothing that can be checked.
 		not_a_claim: isNoCheckable(code),
 	};
 }
 
-/**
- * Whether an /assess answer says nothing in the input can be checked: the
- * top-level `status` or `failure.code`, or (for a list) every row failing with
- * that code.
- */
-function nothingCheckable(result: IDataObject, rows: IDataObject[]): boolean {
-	if (isNoCheckable(result.status) || isNoCheckable(asObject(result.failure).code)) {
-		return true;
-	}
-	return rows.length > 0 && rows.every((row) => isNoCheckable(asObject(row.failure).code));
+const CANONICAL_TO_LEGACY_VERDICT: Record<string, string> = {
+	Accurate: 'True',
+	'Mostly accurate': 'Mostly True',
+	Mixed: 'Mixed',
+	'Mostly inaccurate': 'Mostly False',
+	Inaccurate: 'False',
+	'No Public Record': 'No Public Record',
+};
+
+function toLegacyVerdict(verdict: unknown): string | null {
+	if (typeof verdict !== 'string' || !verdict) return null;
+	return CANONICAL_TO_LEGACY_VERDICT[verdict] ?? verdict;
 }
 
-// Shared by the inline Verify (Deep) poll loop and the standalone Get Verify
-// Status operation, so both surface an identical shape.
-function mapVerifyStatus(
-	status: IDataObject,
-	taskId: string,
+// Legacy verifyBatch encodes per-claim identity as "<check_id>:<index>" when a
+// batch submits multiple claims under one canonical check_id, so saved
+// Submit Batch -> Get Status workflows resolve each claim's own finding.
+function splitCheckTaskId(rawId: string): { checkId: string; findingIndex: number; indexed: boolean } {
+	const match = /^([^:]+):(\d+)$/.exec(rawId);
+	if (!match) return { checkId: rawId, findingIndex: 0, indexed: false };
+	return { checkId: match[1], findingIndex: Number(match[2]), indexed: true };
+}
+
+// Map a canonical CheckOut (POST /check or GET /checks/{id}) into the output
+// shape saved legacy Verify / Get Status / Get Verification workflows expect.
+function mapCheckToLegacyVerify(
+	check: IDataObject,
+	id: string,
 	includeAudit: boolean,
 	nodeVersion: number,
+	findingIndex = 0,
 ): IDataObject {
-	const state = status.status as string;
+	const parsedId = splitCheckTaskId(id);
+	const checkId = (check.check_id as string) || parsedId.checkId;
+	const verificationId = parsedId.indexed ? `${checkId}:${findingIndex}` : checkId;
+	const state = check.status as string;
 
 	if (state === 'completed') {
-		return mapCompletedVerification((status.result ?? {}) as IDataObject, includeAudit);
-	}
-
-	// Every non-verdict terminal carries `passed: null`. None of them HAS a
-	// verdict, and a workflow branching on `{{ $json.passed }}` reads a missing
-	// key and a null one identically — as false — so an interrupt or a failed
-	// pipeline reports "this claim did not pass" for a claim nobody checked.
-	// Null does not fix that (it is still falsy); what it fixes is that the key
-	// now appears in n8n's output schema for every one of these states, so the
-	// case is visible when the workflow is built rather than in production.
-	// Routing correctly means checking `status` first — see the README gate.
-	if (state === 'needs_input') {
-		const reason = status.reason as string | undefined;
-		return {
-			status: 'needs_input',
-			passed: null,
-			reason: reason ?? null,
-			task_id: taskId,
-			claims: offeredClaims(status.claims),
-			// Deprecated: always empty. The API no longer sends either field;
-			// both keys stay so saved workflows that read them keep working.
-			candidates: [],
-			similar_claims: [],
-			message: needsInputMessage(reason),
+		const findings = Array.isArray(check.findings) ? (check.findings as IDataObject[]) : [];
+		const hasIndexedFindings = findings.some((f) => f && typeof f.index === 'number');
+		const finding = (
+			hasIndexedFindings
+				? findings.find((f) => f && f.index === findingIndex)
+				: findings[findingIndex]
+		) as IDataObject | undefined;
+		if (!finding) {
+			if (check.failure && typeof check.failure === 'object') {
+				return {
+					status: 'failed',
+					passed: null,
+					task_id: id,
+					check_id: checkId,
+					verification_id: verificationId,
+					...failureFields(check),
+				};
+			}
+			return {
+				status: 'completed',
+				passed: null,
+				verdict: null,
+				confidence: null,
+				lenz_score: null,
+				key_finding: '',
+				executive_summary: '',
+				suggested_rewrite: '',
+				warnings: check.warnings ?? [],
+				claim: '',
+				presumed_intent: '',
+				citations: [],
+				verification_id: verificationId,
+				check_id: checkId,
+				url: null,
+				visibility: '',
+				depth: '',
+				language: check.language ?? '',
+				created_at: check.created_at ?? '',
+				modified_at: modifiedAtOf(check),
+				...(includeAudit ? { audit: {} } : {}),
+			};
+		}
+		if (finding.status === 'failed') {
+			return {
+				status: 'failed',
+				passed: null,
+				task_id: id,
+				check_id: checkId,
+				verification_id: verificationId,
+				...failureFields(finding),
+			};
+		}
+		const fact = asObject(finding.fact);
+		const suggestion = asObject(finding.suggestion);
+		const rationale = typeof finding.rationale === 'string' ? finding.rationale : '';
+		const legacyVerdict = toLegacyVerdict(finding.verdict);
+		const mapped: IDataObject = {
+			status: 'completed',
+			passed: isPassingVerdict((legacyVerdict ?? null) as string | undefined),
+			verdict: legacyVerdict,
+			confidence: finding.confidence ?? null,
+			lenz_score: null,
+			key_finding: rationale,
+			executive_summary: rationale,
+			suggested_rewrite: typeof suggestion.rewrite === 'string' ? suggestion.rewrite : '',
+			warnings: check.warnings ?? [],
+			claim: finding.statement ?? '',
+			presumed_intent: '',
+			citations: mapCitations(fact.sources),
+			verification_id: verificationId,
+			check_id: checkId,
+			url: fact.url ?? null,
+			visibility: '',
+			depth: '',
+			language: check.language ?? '',
+			created_at: check.created_at ?? '',
+			modified_at: modifiedAtOf(check),
 		};
+		if (includeAudit) {
+			mapped.audit = {};
+		}
+		return mapped;
 	}
 
 	if (state === 'failed') {
-		return { status: 'failed', passed: null, task_id: taskId, ...failureFields(status) };
+		return {
+			status: 'failed',
+			passed: null,
+			task_id: id,
+			check_id: checkId,
+			verification_id: verificationId,
+			...failureFields(check),
+		};
 	}
 
-	// Stopped with Cancel: final, and reporting it as `processing` would keep a
-	// polling loop going forever. Any `failure` block the API sends wins over
-	// the stand-in values below.
 	if (state === 'cancelled') {
-		const failure = asObject(status.failure);
-		// Only keys the API actually filled override the stand-ins: a null
-		// failure_class would otherwise erase the one field that tells a cancel
-		// apart on versions 1 to 1.3.
+		const failure = asObject(check.failure);
 		const sent = Object.fromEntries(
 			Object.entries(failure).filter(([, value]) => value !== null && value !== undefined && value !== ''),
 		);
@@ -1249,19 +1246,14 @@ function mapVerifyStatus(
 				...sent,
 			},
 		});
-		// Versions 1 to 1.3 return a cancel the way they always have: as
-		// `failed` with failure_reason and failure_class `cancelled` (the 0.9.1
-		// output recorded in verify__status_cancelled_durable), so a saved
-		// workflow routing on `status == 'failed'` still catches it.
 		if (nodeVersion < 1.4) {
-			return { status: 'failed', passed: null, task_id: taskId, ...fields };
+			return { status: 'failed', passed: null, task_id: id, check_id: checkId, ...fields };
 		}
-		// From 1.4 it has its own status. The same failure keys travel with it,
-		// so a branch on failure_class catches both.
 		return {
 			status: 'cancelled',
 			passed: null,
-			task_id: taskId,
+			task_id: id,
+			check_id: checkId,
 			...fields,
 			message:
 				typeof sent.detail === 'string'
@@ -1273,8 +1265,95 @@ function mapVerifyStatus(
 	return {
 		status: 'processing',
 		passed: null,
-		task_id: taskId,
-		progress: mapProgress(status.progress),
+		task_id: id,
+		check_id: checkId,
+		progress: mapProgress(check.progress),
+	};
+}
+
+// Map a canonical CheckOut (POST /check with verifier='fact') into the output
+// shape saved legacy Assess (Fast) workflows expect, reading strictly canonical
+// status, findings[], and failure fields.
+function mapCheckToLegacyAssess(
+	check: IDataObject,
+	suggestRewrite: boolean,
+	fallbackLanguage?: string,
+): IDataObject {
+	const findings = Array.isArray(check.findings) ? (check.findings as IDataObject[]) : [];
+	const topFailure = asObject(check.failure);
+	const state = check.status as string | undefined;
+	const checkId = (check.check_id as string) ?? null;
+
+	if (state === 'cancelled') {
+		const sent = Object.fromEntries(
+			Object.entries(topFailure).filter(([, value]) => value !== null && value !== undefined && value !== ''),
+		);
+		return {
+			status: 'cancelled',
+			check_id: checkId,
+			...failureFields({
+				failure: {
+					code: 'cancelled',
+					failure_class: 'cancelled',
+					retryable: false,
+					detail: 'The check was cancelled.',
+					...sent,
+				},
+			}),
+		};
+	}
+
+	if (state === 'failed' && !findings.length && !isNoCheckable(topFailure.code)) {
+		return {
+			status: 'failed',
+			check_id: checkId,
+			...failureFields(check),
+		};
+	}
+
+	const noCheckable =
+		isNoCheckable(topFailure.code) ||
+		(findings.length > 0 && findings.every((f) => isNoCheckable(asObject(f.failure).code)));
+	if (!findings.length) {
+		return {
+			status: 'no_claim',
+			message:
+				check.failure && typeof check.failure === 'object'
+					? 'No verifiable claim detected'
+					: 'No verifiable factual claim was detected.',
+			candidate_claims: [],
+			not_a_claim: noCheckable,
+		};
+	}
+	return {
+		status: 'ok',
+		not_a_claim: noCheckable,
+		claims: findings.map((f) => {
+			const failure = asObject(f.failure);
+			const failed = f.status === 'failed';
+			const fact = asObject(f.fact);
+			const suggestion = asObject(f.suggestion);
+			const legacyVerdict = toLegacyVerdict(f.verdict);
+			return {
+				claim: f.statement ?? '',
+				verdict: legacyVerdict ?? (failed ? 'Error' : null),
+				confidence: f.confidence ?? (failed ? 'low' : null),
+				passed: isPassingVerdict((legacyVerdict ?? null) as string | undefined),
+				language: check.language ?? fallbackLanguage ?? '',
+				verification_url: fact.url ?? null,
+				rationale: typeof f.rationale === 'string' ? f.rationale : null,
+				searched_pages: readSearchedPages(fact.sources),
+				error_code:
+					failed && typeof failure.code === 'string'
+						? (nodeNoClaimWord(failure.code) as string)
+						: null,
+				identified_claims: [],
+				hint: typeof failure.hint === 'string' ? failure.hint : null,
+				...(suggestRewrite
+					? { suggested_rewrite: typeof suggestion.rewrite === 'string' ? suggestion.rewrite : null }
+					: {}),
+			};
+		}),
 	};
 }
 
@@ -1367,7 +1446,6 @@ export interface Finding extends IDataObject {
 	verifier: FindingVerifier;
 	status: 'completed' | 'failed';
 	triage?: FindingTriage;
-	is_issue?: boolean;
 	statement?: string | null;
 	positions?: IDataObject[] | null;
 	verdict?: string | null;
@@ -1394,6 +1472,17 @@ const VALID_TRIAGE_VALUES: ReadonlySet<FindingTriage> = new Set<FindingTriage>([
 	'not_checked',
 ]);
 
+const VALID_REVIEW_VERIFIERS: readonly FindingVerifier[] = [
+	'fact',
+	'citation',
+	'math',
+	'visual',
+	'logic',
+];
+const VALID_REVIEW_VERIFIER_SET: ReadonlySet<FindingVerifier> = new Set<FindingVerifier>(
+	VALID_REVIEW_VERIFIERS,
+);
+
 // A review or check as the node hands it on: the API's own canonical body
 // (`result`, `progress`, `stats`, `warnings`, `findings`, and `unchecked`),
 // plus `passed` for an IF node — true ONLY for a completed `clean` result,
@@ -1416,48 +1505,110 @@ function withPassed(job: IDataObject): IDataObject {
 	return { passed, ...filled };
 }
 
-// Legacy /citecheck helper (checkCitations / getCitationCheck / cancelCitationCheck).
-// /citecheck is a legacy endpoint that returns `outcome` and `summary.citation_limit_exceeded`
-// rather than canonical `result` / `warnings` / `unchecked`.
-function withLegacyCitecheckPassed(job: IDataObject): IDataObject {
-	const fillFailures = (node: unknown): void => {
-		if (Array.isArray(node)) {
-			node.forEach(fillFailures);
-			return;
-		}
-		if (!node || typeof node !== 'object') return;
-		const obj = node as IDataObject;
-		const failure = obj.failure;
-		if (failure && typeof failure === 'object' && !Array.isArray(failure)) {
-			const block = failure as IDataObject;
-			if (typeof block.code === 'string') {
-				block.failure_reason = nodeNoClaimWord(block.code) as string;
-			}
-		}
-		Object.values(obj).forEach(fillFailures);
+// Adapter for legacy citation operations (checkCitations / getCitationCheck /
+// cancelCitationCheck) backed by canonical /check or /review responses.
+// Derives backward-compatible output keys strictly from canonical fields
+// (`result`, `findings`, `stats`, `warnings`, `unchecked`) — never reads
+// deprecated API keys (`outcome`, `summary`, `is_issue`, `citations`).
+function withLegacyCitationOutput(job: IDataObject, citecheckId: string): IDataObject {
+	const base = withPassed({ ...job, citecheck_id: citecheckId });
+	const findings = Array.isArray(base.findings) ? (base.findings as IDataObject[]) : [];
+	const citationFindings = findings.filter((f) => f && typeof f === 'object' && f.verifier === 'citation');
+	const warnings = Array.isArray(base.warnings) ? (base.warnings as IDataObject[]) : [];
+	const unchecked = Array.isArray(base.unchecked) ? (base.unchecked as IDataObject[]) : [];
+	const citationLimitReached =
+		warnings.some(
+			(w) =>
+				w &&
+				typeof w === 'object' &&
+				w.code === 'limit_exceeded' &&
+				(w.verifier === 'citation' || w.verifier === null || w.verifier === undefined),
+		) || unchecked.some((u) => u && typeof u === 'object' && u.verifier === 'citation');
+	const stats = asObject(base.stats);
+	const citationsChecked =
+		typeof stats.completed === 'number'
+			? stats.completed
+			: citationFindings.filter((f) => f.status === 'completed').length;
+	const citationsFailed =
+		typeof stats.failed === 'number'
+			? stats.failed
+			: citationFindings.filter((f) => f.status === 'failed').length;
+	const citationsUnchecked =
+		typeof stats.unchecked === 'number'
+			? stats.unchecked
+			: unchecked.filter((u) => u && typeof u === 'object' && u.verifier === 'citation').length;
+
+	const legacyCitations = citationFindings.map((f) => {
+		const cit = asObject(f.citation);
+		const positions = Array.isArray(f.positions) ? (f.positions as IDataObject[]) : [];
+		const flagged = f.triage === 'fix' || f.triage === 'review';
+		const verdictLower = typeof f.verdict === 'string' ? f.verdict.toLowerCase().replace(/\s+/g, '_') : null;
+		return {
+			index: f.index,
+			reference: cit.reference ?? null,
+			cited_url: cit.cited_url ?? cit.source_url ?? null,
+			doi: cit.doi ?? null,
+			statement: f.statement ?? '',
+			quotes: Array.isArray(cit.quotes) ? cit.quotes : [],
+			position: positions[0] ?? null,
+			result: {
+				finding: cit.reason ?? verdictLower,
+				source: 'support',
+				flagged,
+			},
+			check: {
+				status: f.status,
+				verdict: f.verdict ?? null,
+				confidence: f.confidence ?? null,
+				page_read: cit.page_read ?? null,
+				page_title: cit.page_title ?? null,
+				source_url: cit.source_url ?? cit.cited_url ?? null,
+				snippet: cit.snippet ?? null,
+				rationale: typeof f.rationale === 'string' ? f.rationale : null,
+				unchecked_reason: cit.reason ?? null,
+				failure: f.failure ?? null,
+			},
+		};
+	});
+
+	const legacyCitationIssues = legacyCitations
+		.filter((_, idx) => {
+			const f = citationFindings[idx];
+			return f.triage === 'fix' || f.triage === 'review';
+		})
+		.map((entry) => ({
+			citation_index: entry.index,
+			reference: entry.reference,
+			cited_url: entry.cited_url,
+			doi: entry.doi,
+			statement: entry.statement,
+			quotes: entry.quotes,
+			position: entry.position,
+			result: entry.result,
+			check: entry.check,
+		}));
+
+	return {
+		...base,
+		...(typeof base.result === 'string' ? { outcome: base.result } : {}),
+		citations: legacyCitations,
+		citation_issues: legacyCitationIssues,
+		summary: {
+			citations_found: citationsChecked + citationsFailed + citationsUnchecked,
+			citations_selected: citationsChecked + citationsFailed,
+			citation_limit_exceeded: citationLimitReached,
+			citation_limit_reached: citationLimitReached,
+			citation_checks: {
+				checked: citationsChecked,
+				unchecked: citationsUnchecked,
+				failed: citationsFailed,
+			},
+			citation_issues: legacyCitationIssues.length,
+		},
 	};
-	fillFailures(job);
-	const count = (value: unknown): number | undefined =>
-		typeof value === 'number' ? value : undefined;
-	if (job.summary && typeof job.summary === 'object' && !Array.isArray(job.summary)) {
-		const summary = job.summary as IDataObject;
-		if ('citation_limit_exceeded' in summary) {
-			const found = count(summary.citations_found);
-			const limit = count(summary.citation_limit);
-			summary.citation_limit_reached =
-				found !== undefined && limit !== undefined
-					? found > limit
-					: (summary.citation_limit_exceeded as boolean | null);
-		}
-	}
-	const passed: boolean | null =
-		job.status === 'completed' && typeof job.outcome === 'string' && job.outcome
-			? job.outcome === 'clean'
-			: null;
-	return { passed, ...job };
 }
 
-// This node's word, on reviews and citation checks, for the API's
+// This node's word, on reviews and checks, for the API's
 // `no_checkable_claim`: `no_claim`.
 const nodeNoClaimWord = (code: unknown): unknown => (isNoCheckable(code) ? 'no_claim' : code);
 
@@ -1495,7 +1646,7 @@ export function fillReviewOutputKeys(body: IDataObject): IDataObject {
 
 	const warnings = Array.isArray(body.warnings) ? (body.warnings as IDataObject[]) : [];
 	const unchecked = Array.isArray(body.unchecked) ? (body.unchecked as IDataObject[]) : [];
-	if ('review_id' in body) {
+	if ('review_id' in body && !('check_id' in body)) {
 		body.claim_limit_reached =
 			warnings.some(
 				(w) =>
@@ -1722,7 +1873,7 @@ function bodyDescription(node: INode, body: IDataObject, status: number): string
 }
 
 // Codes the API sends that this node's error output has never carried
-// (outside /review and /citecheck, which always had one).
+// (outside review/check/certificate endpoints, which always carry one).
 const CODELESS = new Set([
 	'not_authenticated',
 	'not_found',
@@ -1752,10 +1903,11 @@ const isReviewFamily = (path: string): boolean =>
 	path === '/review/file' ||
 	path === '/reviews' ||
 	path.startsWith('/reviews/') ||
-	path === '/citecheck' ||
-	path.startsWith('/citechecks/') ||
 	path === '/check' ||
-	path.startsWith('/checks/');
+	path === '/checks' ||
+	path.startsWith('/checks/') ||
+	path === '/certificates' ||
+	path.startsWith('/certificates/');
 
 /** `from` renamed to `to`. */
 function renameKey(o: IDataObject, from: string, to: string): void {
@@ -1791,19 +1943,7 @@ function validationItem(item: unknown): unknown {
 /**
  * An error body (`{ detail, code, errors? }` on every refusal), read as this
  * node was built to read it, so every field and message it shows keeps the
- * value it always had. Rewritten by endpoint:
- *
- *  - outside /review and /citecheck: no `errors` list; no `code` where this
- *    node's error had none; a schema error's `detail` is the list of field
- *    items; Assess's blank list item is `blank_item`; a blank claim's own
- *    sentence; `error` repeating the code where this node's error had it;
- *  - /review and /citecheck: field items `{ loc, msg }`, a schema error's
- *    `detail` spelled from the field's path, a blank text or an unsupported
- *    language on /review is `validation_error` (the language one with its
- *    `language: ` prefix);
- *  - waits and links by this node's names (`reset_in_seconds`,
- *    `retry_after_seconds`, `doc_url`); a citation check's 402 states its
- *    balance as `credits_remaining` (one credit a citation).
+ * value it always had.
  */
 export function errorBodyAsNodeReads(
 	status: number,
@@ -1813,17 +1953,14 @@ export function errorBodyAsNodeReads(
 ): IDataObject {
 	const out: IDataObject = { ...body };
 	let code = typeof out.code === 'string' ? out.code : '';
-	// Work that failed on our side answers 502 `internal` in the newer shape;
-	// the older one named the step (the same two endpoints, the same 502).
 	if (status === 502 && code === 'internal' && method === 'POST') {
-		const older = path === '/assess' ? 'framing_failed' : path === '/extract' || path === '/extract/file' ? 'extraction_failed' : '';
+		const older = path === '/extract' || path === '/extract/file' ? 'extraction_failed' : '';
 		if (older) {
 			code = older;
 			out.code = older;
 		}
 	}
 	const errors = Array.isArray(out.errors) ? (out.errors as unknown[]) : null;
-	const firstLoc = (): unknown => asObject(errors?.[0]).loc;
 	if (isReviewFamily(path)) {
 		if (code === 'not_authenticated') delete out.code;
 		if (status === 422) {
@@ -1859,30 +1996,14 @@ export function errorBodyAsNodeReads(
 		if (
 			status === 402 &&
 			method === 'POST' &&
-			path === '/citecheck' &&
-			typeof out.remaining === 'number'
+			path === '/check' &&
+			typeof out.remaining === 'number' &&
+			typeof out.credits_remaining !== 'number'
 		) {
 			out.credits_remaining = out.remaining;
 		}
 		nodeWaitAndLink(out, status);
 		return out;
-	}
-	if (status === 422 && code === 'blank_input' && path === '/assess') {
-		const loc = firstLoc();
-		if (Array.isArray(loc) && (loc as unknown[]).includes('claims')) {
-			out.code = 'blank_item';
-			delete out.errors;
-			return out;
-		}
-	}
-	// A batch item's unsupported language named its item in `detail`.
-	if (status === 422 && code === 'unsupported_language' && path === '/verify/batch') {
-		const loc = firstLoc();
-		const detail = out.detail;
-		if (Array.isArray(loc) && loc[1] === 'claims' && typeof loc[2] === 'number') {
-			const prefix = `claims[${loc[2]}].`;
-			if (typeof detail === 'string' && !detail.startsWith(prefix)) out.detail = prefix + detail;
-		}
 	}
 	const schemaItems =
 		status === 422 &&
@@ -1901,20 +2022,7 @@ export function errorBodyAsNodeReads(
 		}
 		return items;
 	}
-	// A blank claim: this node's sentence names the field it sends.
-	if (status === 422 && code === 'blank_input' && typeof out.detail === 'string') {
-		const loc = firstLoc();
-		const field = Array.isArray(loc) ? loc[loc.length - 1] : undefined;
-		if ((path === '/verify' || path === '/assess') && field === 'claim') {
-			out.detail = 'Text is required.';
-		} else if (/^\/verify\/[^/]+\/select$/.test(path) && field === 'claims') {
-			out.detail = 'texts is required and must be non-empty.';
-		}
-	}
-	// Assess sent `too_many_items`.
-	const codeless =
-		CODELESS.has(code) && !(code === 'too_many_items' && path === '/assess');
-	if (codeless) delete out.code;
+	if (CODELESS.has(code)) delete out.code;
 	delete out.errors;
 	nodeWaitAndLink(out, status);
 	// These refusals repeated their code as `error`, right after it.
@@ -2070,6 +2178,10 @@ export class Lenz implements INodeType {
 						value: 'account',
 					},
 					{
+						name: 'Certificate',
+						value: 'certificate',
+					},
+					{
 						name: 'Check',
 						value: 'check',
 					},
@@ -2086,6 +2198,30 @@ export class Lenz implements INodeType {
 				displayOptions: {
 					show: { '@version': [{ _cnd: { gte: 2 } }] },
 				},
+			},
+			{
+				displayName: 'Operation',
+				name: 'operation',
+				type: 'options',
+				noDataExpression: true,
+				displayOptions: {
+					show: { resource: ['certificate'], '@version': [{ _cnd: { gte: 2 } }] },
+				},
+				options: [
+					{
+						name: 'Get Certificate',
+						value: 'getCertificate',
+						description: 'Download a signed JSON warranty certificate by its ID',
+						action: 'Get a warranty certificate',
+					},
+					{
+						name: 'Get Many Certificates',
+						value: 'listCertificates',
+						description: 'Retrieve the warranty certificates stored in your Lenz account',
+						action: 'Get many warranty certificates',
+					},
+				],
+				default: 'getCertificate',
 			},
 			{
 				displayName: 'Operation',
@@ -2111,10 +2247,22 @@ export class Lenz implements INodeType {
 						action: 'Check statements',
 					},
 					{
+						name: 'Delete Check',
+						value: 'deleteCheck',
+						description: 'Permanently delete a check and its stored statements and findings',
+						action: 'Delete a check',
+					},
+					{
 						name: 'Get Check',
 						value: 'getCheck',
 						description: 'Retrieve a check by its ID',
 						action: 'Get a check',
+					},
+					{
+						name: 'Get Many Checks',
+						value: 'listChecks',
+						description: 'Retrieve the checks stored in your Lenz account',
+						action: 'Get many checks',
 					},
 				],
 				default: 'check',
@@ -2298,7 +2446,7 @@ export class Lenz implements INodeType {
 					{
 						name: 'Delete',
 						value: 'deleteVerification',
-						description: 'Deprecated: permanently delete a stored verification',
+						description: 'Deprecated: use Delete Check instead. Permanently delete a stored check.',
 						action: 'Delete a stored verification',
 					},
 					{
@@ -2310,7 +2458,7 @@ export class Lenz implements INodeType {
 					{
 						name: 'Get Many',
 						value: 'listVerifications',
-						description: 'Deprecated: use Get Many Reviews instead. Retrieve the verifications stored in your Lenz account.',
+						description: 'Deprecated: use Get Many Checks instead. Retrieve the checks stored in your Lenz account.',
 						action: 'Get many verifications',
 					},
 					{
@@ -2322,13 +2470,13 @@ export class Lenz implements INodeType {
 					{
 						name: 'List Related',
 						value: 'listRelated',
-						description: 'Deprecated: retrieve public verifications semantically related to a given one',
+						description: 'Deprecated: retired operation. Use Get Many Checks or Get Many Reviews instead.',
 						action: 'List related verifications',
 					},
 					{
 						name: 'Select Claims',
 						value: 'select',
-						description: 'Deprecated: resolve a needs-input interrupt by picking which offered claims to verify',
+						description: 'Deprecated: retired operation. Use Extract Statements followed by Check Statements instead.',
 						action: 'Select claims for a paused verification',
 					},
 					{
@@ -2599,9 +2747,20 @@ export class Lenz implements INodeType {
 				default: '',
 				required: true,
 				displayOptions: {
-					show: { operation: ['getCheck', 'cancelCheck'] },
+					show: { operation: ['getCheck', 'cancelCheck', 'deleteCheck'] },
 				},
 				description: 'The check_id Check Statements returned',
+			},
+			{
+				displayName: 'Certificate ID',
+				name: 'certificateId',
+				type: 'string',
+				default: '',
+				required: true,
+				displayOptions: {
+					show: { operation: ['getCertificate'] },
+				},
+				description: 'The certificate_id from a Covered Verification fact finding or Get Many Certificates',
 			},
 			{
 				displayName: 'Suggest Rewrite',
@@ -3053,7 +3212,7 @@ export class Lenz implements INodeType {
 					show: { operation: ['getReview'] },
 				},
 				description:
-					'Whether to return only the findings where is_issue is true, plus failures and summary (cannot be combined with Triage Filter)',
+					'Whether to return only flagged findings and failures (cannot be combined with Triage Filter)',
 			},
 			{
 				displayName: 'Triage Filter',
@@ -3291,6 +3450,40 @@ export class Lenz implements INodeType {
 							'Whether to add, for each finding with a suggested rewrite, the smallest edits to the draft that make it say what the rewrite says (suggestion.edits). No extra checks, but the review takes longer. The edits are not verified themselves.',
 					},
 					{
+						displayName: 'Verifiers',
+						name: 'verifiers',
+						type: 'multiOptions',
+						options: [
+							{
+								name: 'Citation',
+								value: 'citation',
+								description: 'Verify cited URLs, DOIs, and legal references against their sources',
+							},
+							{
+								name: 'Fact',
+								value: 'fact',
+								description: 'Verify factual statements against primary and authoritative sources',
+							},
+							{
+								name: 'Logic',
+								value: 'logic',
+								description: 'Check internal logical consistency and structural references',
+							},
+							{
+								name: 'Math',
+								value: 'math',
+								description: 'Check arithmetic, percentages, totals, and unit conversions',
+							},
+							{
+								name: 'Visual',
+								value: 'visual',
+								description: 'Check figures, charts, and tables in uploaded PDF and Word documents',
+							},
+						],
+						default: [],
+						description: 'Optional subset of verifiers to run. Leave empty to run all five verifiers.',
+					},
+					{
 						displayName: 'Webhook URL',
 						name: 'webhookUrl',
 						type: 'string',
@@ -3316,7 +3509,7 @@ export class Lenz implements INodeType {
 				type: 'boolean',
 				default: false,
 				displayOptions: {
-					show: { operation: ['listReviews', 'listVerifications'] },
+					show: { operation: ['listReviews', 'listChecks', 'listCertificates', 'listVerifications'] },
 				},
 				description: 'Whether to return all results or only up to a given limit',
 			},
@@ -3327,9 +3520,115 @@ export class Lenz implements INodeType {
 				typeOptions: { minValue: 1 },
 				default: 50,
 				displayOptions: {
-					show: { operation: ['listReviews', 'listVerifications'], returnAll: [false] },
+					show: {
+						operation: ['listReviews', 'listChecks', 'listCertificates', 'listVerifications'],
+						returnAll: [false],
+					},
 				},
 				description: 'Max number of results to return',
+			},
+			{
+				displayName: 'Filters',
+				name: 'checkFilters',
+				type: 'collection',
+				placeholder: 'Add Filter',
+				default: {},
+				displayOptions: {
+					show: { operation: ['listChecks'] },
+				},
+				options: [
+					{
+						displayName: 'Created After',
+						name: 'createdAfter',
+						type: 'string',
+						default: '',
+						placeholder: '2026-10-01T00:00:00Z',
+						description: 'Only return checks created at or after this ISO-8601 timestamp',
+					},
+					{
+						displayName: 'Review ID',
+						name: 'reviewId',
+						type: 'string',
+						default: '',
+						description: 'Filter to checks linked to this parent review ID',
+					},
+					{
+						displayName: 'Status',
+						name: 'status',
+						type: 'options',
+						options: [
+							{ name: 'All', value: '' },
+							{ name: 'Cancelled', value: 'cancelled' },
+							{ name: 'Completed', value: 'completed' },
+							{ name: 'Failed', value: 'failed' },
+							{ name: 'Queued', value: 'queued' },
+							{ name: 'Running', value: 'running' },
+						],
+						default: '',
+						description: 'Filter checks by run status',
+					},
+					{
+						displayName: 'Verifier',
+						name: 'verifier',
+						type: 'options',
+						options: [
+							{ name: 'All', value: '' },
+							{ name: 'Citation', value: 'citation' },
+							{ name: 'Fact', value: 'fact' },
+							{ name: 'Logic', value: 'logic' },
+							{ name: 'Math', value: 'math' },
+						],
+						default: '',
+						description: 'Filter checks by verifier kind',
+					},
+				],
+			},
+			{
+				displayName: 'Filters',
+				name: 'certificateFilters',
+				type: 'collection',
+				placeholder: 'Add Filter',
+				default: {},
+				displayOptions: {
+					show: { operation: ['listCertificates'] },
+				},
+				options: [
+					{
+						displayName: 'Check ID',
+						name: 'checkId',
+						type: 'string',
+						default: '',
+						description: 'Filter to certificates originating from this check ID',
+					},
+					{
+						displayName: 'Created After',
+						name: 'createdAfter',
+						type: 'string',
+						default: '',
+						placeholder: '2026-10-01T00:00:00Z',
+						description: 'Only return certificates issued at or after this ISO-8601 timestamp',
+					},
+					{
+						displayName: 'Review ID',
+						name: 'reviewId',
+						type: 'string',
+						default: '',
+						description: 'Filter to certificates originating from this review ID',
+					},
+					{
+						displayName: 'Status',
+						name: 'status',
+						type: 'options',
+						options: [
+							{ name: 'All', value: '' },
+							{ name: 'Covered', value: 'covered' },
+							{ name: 'Pending Timestamp', value: 'pending_timestamp' },
+							{ name: 'Withdrawn', value: 'withdrawn' },
+						],
+						default: '',
+						description: 'Filter certificates by warranty status',
+					},
+				],
 			},
 			{
 				displayName: 'Limit',
@@ -3611,13 +3910,8 @@ export class Lenz implements INodeType {
 		const executionId = this.getExecutionId();
 		const node = this.getNode();
 		const nodeKey = bodyFingerprint({ node: node.id || node.name });
-		// The fingerprint covers the PATH as well as the body. Select Claims puts
-		// its task_id in the URL (`/verify/{task_id}/select`) and sends only the
-		// chosen texts in the body — so fingerprinting the body alone gave two
-		// paused tasks that offered the same claim text the same key, and Lenz
-		// replayed the first task's response for the second. Two different
-		// requests to two different resources cannot share an idempotency key;
-		// the path is what tells them apart.
+		// The fingerprint covers the PATH as well as the body so two different
+		// endpoints with similar bodies never share an idempotency key.
 		const buildIdempotencyKey = (
 			operation: string,
 			itemIndex: number,
@@ -3659,50 +3953,6 @@ export class Lenz implements INodeType {
 				);
 			}
 			return text;
-		};
-
-		// One item per task spawned by Submit Batch or Select Claims.
-		//
-		// From node version 1.4, a request that spawned no tasks returns one
-		// `{ batch_id, status: 'empty', partial }` receipt, so the branch still
-		// runs and `partial` is not lost, and an `items` that is not a list is
-		// an error rather than an empty batch: credits may have been spent on
-		// tasks the workflow would otherwise never hear of. Versions 1 to 1.3
-		// keep what they always did, zero items for an empty or missing list,
-		// so a saved workflow that relied on the branch stopping is unchanged.
-		const spawnedTaskItems = (accepted: IDataObject, itemIndex: number): INodeExecutionData[] => {
-			const batchId = (accepted.batch_id as string) ?? '';
-			const partial = accepted.partial === true;
-			let spawned: IDataObject[];
-			if ((this.getNode().typeVersion ?? 0) >= 1.4) {
-				if (!Array.isArray(accepted.items)) {
-					throw new NodeOperationError(
-						this.getNode(),
-						'Lenz accepted the request but did not return the list of spawned tasks',
-						{
-							itemIndex,
-							description: `Batch ${batchId || '(no batch ID)'} was accepted and its tasks may already be running and charged. Find them in the Lenz dashboard. Running this item again sends the same request and gets the same answer.`,
-						},
-					);
-				}
-				spawned = accepted.items as IDataObject[];
-				if (!spawned.length) {
-					return [{ json: { batch_id: batchId, status: 'empty', partial }, pairedItem: { item: itemIndex } }];
-				}
-			} else {
-				spawned = (accepted.items ?? []) as IDataObject[];
-			}
-			return spawned.map((task) => ({
-				json: {
-					batch_id: batchId,
-					task_id: task.task_id ?? '',
-					// The API names it `claim`; the output key stays.
-					claim_text: task.claim ?? '',
-					status: 'queued',
-					partial,
-				},
-				pairedItem: { item: itemIndex },
-			}));
 		};
 
 		// Reads and validates an input file from the item's binary properties.
@@ -4004,10 +4254,10 @@ export class Lenz implements INodeType {
 			);
 		};
 
-		// POST /review, /review/file, or /citecheck. Two refusals are retried here because they
+		// POST /review, /review/file, or /check. Two refusals are retried here because they
 		// clear on their own and the request is safe to resend (same
 		// Idempotency-Key, nothing charged by a refusal):
-		//  - 429 review_in_flight / citecheck_in_flight: three already run on the
+		//  - 429 review_in_flight / check_in_flight: three already run on the
 		//    account. Wait the stated retry_after_seconds (capped) for a slot,
 		//    within IN_FLIGHT_WAIT_BUDGET_MS; a run of four or more items reaches
 		//    this as a matter of course.
@@ -4015,11 +4265,11 @@ export class Lenz implements INodeType {
 		//    When the body names the job, that IS the accepted job; otherwise
 		//    retry shortly, a few times.
 		const submitJob = async (
-			path: '/review' | '/review/file' | '/citecheck' | '/check',
+			path: '/review' | '/review/file' | '/check',
 			body: IDataObject,
 			operation: string,
 			itemIndex: number,
-			idKey: 'review_id' | 'citecheck_id' | 'check_id',
+			idKey: 'review_id' | 'check_id',
 			multipart?: {
 				file: { filename: string; contentType: string; content: Buffer };
 				fields: Record<string, string>;
@@ -4114,6 +4364,7 @@ export class Lenz implements INodeType {
 			// The same, for a batch Lenz accepted (Submit Batch, Select Claims):
 			// its tasks may already be running and charged.
 			let pendingBatchId = '';
+			const pendingBatchCheckIds: string[] = [];
 			try {
 				const operation = this.getNodeParameter('operation', itemIndex) as string;
 				const language = (this.getNodeParameter('language', itemIndex, '') as string) || undefined;
@@ -4156,38 +4407,11 @@ export class Lenz implements INodeType {
 						itemIndex,
 						true,
 					) as boolean;
-					const sourceUrl = readText('sourceUrl', itemIndex, '');
 					const webhookUrl = readText('webhookUrl', itemIndex, '');
 					const visibility = this.getNodeParameter('visibility', itemIndex, '') as string;
-					const depth = this.getNodeParameter('depth', itemIndex, 'standard') as string;
 
-					// Read and validated BEFORE the submit, not at the point of use.
-					// This is a pure parameter read that depends on nothing in the
-					// response, and validating it after `POST /verify` would recreate
-					// the exact bug the poll loop below exists to fix: the claim is
-					// charged, then a bad expression throws, and the task_id goes out
-					// with an error that has nowhere to carry it. Rejecting a
-					// non-numeric Max Wait before any money is spent costs the caller
-					// nothing. Only read when it is actually consumed — the field is
-					// hidden unless Wait for Completion is on, and a stale value behind
-					// a hidden field must not fail a submit-only run.
-					// The widget's minValue/maxValue are a UI hint and an
-					// expression walks straight past them, so the contract is
-					// enforced here too. `usableAsTool` means an LLM can supply
-					// this number directly; unclamped, `={{ 86400 }}` holds the
-					// execution open for a day. A non-numeric expression is worse
-					// than a wrong number, and this check is what stands between
-					// it and a hot loop. The poll loop is `while (true)` and ends
-					// only when waitForNextPoll sees the window spent — but a NaN
-					// Max Wait makes the deadline NaN, `NaN <= 0` is false, so the
-					// window never counts as spent, and every sleep becomes
-					// `min(backoff, NaN)`, which setTimeout runs after ~1ms.
-					// Unguarded, that polls the status endpoint about once a
-					// millisecond, indefinitely, on a verification already charged
-					// for. (This comment used to describe the pre-`while (true)`
-					// loop, where the same NaN merely reported a timeout without
-					// polling — which made the guard look far less important than
-					// it is.)
+					// Read and validate Max Wait before submitting so an invalid
+					// expression never throws after a paid submission.
 					const waitSeconds = waitForCompletion
 						? readWaitSeconds(
 								itemIndex,
@@ -4195,25 +4419,22 @@ export class Lenz implements INodeType {
 							)
 						: 0;
 
-					const submitBody: IDataObject = { text: claim };
+					const submitBody: IDataObject = {
+						verifier: 'fact',
+						items: [{ statement: claim }],
+						suggest_rewrite: true,
+					};
+					if (!waitForCompletion) {
+						submitBody.wait = false;
+					}
 					if (language) {
 						submitBody.language = language;
-					}
-					if (sourceUrl) {
-						submitBody.source_url = sourceUrl;
 					}
 					if (webhookUrl) {
 						submitBody.webhook_url = webhookUrl;
 					}
 					if (visibility) {
 						submitBody.visibility = visibility;
-					}
-					// Sent on every call, the way visibility is, rather than only when
-					// it differs from the default. The request then states the price it
-					// expects to pay, which is what makes the depth echoed on the result
-					// readable when the two disagree.
-					if (depth) {
-						submitBody.depth = depth;
 					}
 					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
 					const suppliedSources = parseSuppliedSources(
@@ -4222,42 +4443,38 @@ export class Lenz implements INodeType {
 					if (suppliedSources.length > 0) {
 						submitBody.supplied_sources = suppliedSources;
 					}
-					const accepted = await lenzRequest('POST', '/verify', submitBody, {
-						idempotent: { operation, itemIndex },
-					});
-					const taskId = (accepted.task_id as string) ?? '';
-					if (!taskId) {
-						// Without a task_id there is nothing to poll — fail loudly here
-						// rather than letting the status URL collapse to /verify/status/
-						// and surface as a confusing 404.
+					const accepted = await submitJob('/check', submitBody, operation, itemIndex, 'check_id');
+					const checkId = (accepted.check_id as string) ?? '';
+					if (!checkId) {
 						throw new NodeOperationError(
 							this.getNode(),
-							'Lenz accepted the claim but returned no task_id, so the verification cannot be polled',
+							'Lenz accepted the claim but returned no check_id, so the verification cannot be polled',
 							{ itemIndex },
 						);
 					}
 					// From here on the claim is paid for; keep the receipt reachable.
-					pendingTaskId = taskId;
-					acceptedJobs.push(`task_id ${taskId}`);
+					pendingTaskId = checkId;
+					acceptedJobs.push(`check_id ${checkId}`);
 
+					const state = accepted.status as string | undefined;
 					if (!waitForCompletion) {
 						responseData = {
-							status: (accepted.status as string) ?? 'queued',
-							task_id: taskId,
-							// Kept for saved workflows; the API sends none.
+							status: state ?? 'queued',
+							task_id: checkId,
+							check_id: checkId,
 							chain_id: null,
-							message: 'Submitted. Poll this task_id with the Get Verify Status operation, or wait for the webhook.',
+							message:
+								'Submitted. Poll this check_id with Get Check (or Get Verify Status), or wait for the webhook.',
 						};
+					} else if (state === 'completed' || state === 'failed' || state === 'cancelled') {
+						responseData = mapCheckToLegacyVerify(
+							accepted,
+							checkId,
+							includeAudit,
+							this.getNode().typeVersion ?? 1,
+						);
 					} else {
-						// The shared loop (pollJob): the verification is already paid for,
-						// so retryable poll failures are retried for the window, stated
-						// waits are honoured within limits, and the loop ends on a read,
-						// never on a sleep. waitSeconds was validated before the submit.
-						const statusPath = `/verify/status/${encodeURIComponent(taskId)}`;
-						const polled = await pollJob(statusPath, itemIndex, waitSeconds, {
-							terminal: ['completed', 'needs_input', 'failed', 'cancelled'],
-							pollAfterMs: (status) => statedPollAfterMs(status.progress),
-						});
+						const polled = await pollJob(`/checks/${encodeURIComponent(checkId)}`, itemIndex, waitSeconds);
 						const terminal = polled.terminal;
 						const lastObservedStatus = polled.lastStatus;
 						const lastPollError = polled.lastError;
@@ -4265,49 +4482,30 @@ export class Lenz implements INodeType {
 						if (!terminal) {
 							responseData = {
 								status: 'timeout',
-								// Present and null rather than absent. Null is still
-								// falsy, so this does NOT rescue a workflow branching
-								// straight on `{{ $json.passed }}` — that IF routes a
-								// timeout down the false arm exactly as before. What it
-								// buys is visibility: the key appears in n8n's output
-								// schema, so the case is discoverable. Routing correctly
-								// still means checking `status` first, which is what the
-								// README pattern now leads with.
 								passed: null,
-								task_id: taskId,
-								// `may` is load-bearing. The deadline can expire after a
-								// run of failed polls, in which case nothing was ever
-								// observed about this task and asserting it is running
-								// would be inventing a fact. `last_status` says how much
-								// the node actually knows.
+								task_id: checkId,
+								check_id: checkId,
 								last_status: lastObservedStatus || null,
-								// The poll failure the deadline expired on, if it did.
-								// Without this a window spent entirely on 500s came back
-								// as an ordinary timeout on the SUCCESS path — the error
-								// branch never fired, and nothing anywhere said the node
-								// had not managed to reach the status endpoint once. The
-								// retry is the right behaviour; silently discarding what
-								// it was retrying is not.
 								last_error: lastPollError?.message ?? null,
 								last_error_status: lastPollError?.status ?? null,
 								message:
-									'The verification did not complete within Max Wait (task_id: ' +
-									taskId +
+									'The verification did not complete within Max Wait (check_id: ' +
+									checkId +
 									'). ' +
-									// Deliberately "the last attempt" and not "every
-									// attempt": lastPollError is cleared by a successful
-									// poll, so it being set means the FINAL read failed,
-									// not that they all did. `last_status` is what says
-									// whether the task was ever observed at all.
 									(lastPollError
 										? 'The last attempt to read its status failed with: ' +
 											lastPollError.message +
-											'. The task itself may be unaffected — '
+											'. The check itself may be unaffected — '
 										: 'It may still be running server-side — ') +
-									'the checks were spent at submit either way, so fetch the result later with Get Verify Status rather than resubmitting, or stop it with Cancel (Verification resource).',
+									'the checks were spent at submit either way, so fetch the result later with Get Check (or Get Verify Status) rather than resubmitting, or stop it with Cancel Check.',
 							};
 						} else {
-							responseData = mapVerifyStatus(terminal, taskId, includeAudit, this.getNode().typeVersion ?? 1);
+							responseData = mapCheckToLegacyVerify(
+								terminal,
+								checkId,
+								includeAudit,
+								this.getNode().typeVersion ?? 1,
+							);
 						}
 					}
 				} else if (operation === 'verifyStatus') {
@@ -4320,8 +4518,15 @@ export class Lenz implements INodeType {
 						continue;
 					}
 					const includeAudit = this.getNodeParameter('includeAudit', itemIndex, false) as boolean;
-					const status = await lenzRequest('GET', `/verify/status/${encodeURIComponent(taskId)}`);
-					responseData = mapVerifyStatus(status, taskId, includeAudit, this.getNode().typeVersion ?? 1);
+					const { checkId, findingIndex } = splitCheckTaskId(taskId);
+					const status = await lenzRequest('GET', `/checks/${encodeURIComponent(checkId)}`);
+					responseData = mapCheckToLegacyVerify(
+						status,
+						taskId,
+						includeAudit,
+						this.getNode().typeVersion ?? 1,
+						findingIndex,
+					);
 				} else if (operation === 'cancelVerification') {
 					const taskId = readText('taskId', itemIndex);
 					if (!taskId) {
@@ -4331,10 +4536,23 @@ export class Lenz implements INodeType {
 						});
 						continue;
 					}
-					// Safe to repeat and 200 in every state, so no Idempotency-Key:
-					// `cancelled` says whether the run is stopped, and `status` how it
-					// ended when it finished first (completed: saved and charged).
-					responseData = await lenzRequest('POST', `/verify/${encodeURIComponent(taskId)}/cancel`);
+					const { checkId, indexed } = splitCheckTaskId(taskId);
+					if (indexed) {
+						throw new NodeOperationError(
+							this.getNode(),
+							`Cannot cancel a single claim from a multi-claim check (${checkId}).`,
+							{
+								itemIndex,
+								description: `Use Cancel Check (Check resource) with check_id ${checkId} to stop the entire batch check.`,
+							},
+						);
+					}
+					const cancelled = await lenzRequest('POST', `/checks/${encodeURIComponent(checkId)}/cancel`);
+					responseData = {
+						...withPassed(cancelled),
+						task_id: taskId,
+						cancelled: cancelled.status === 'cancelled',
+					};
 				} else if (operation === 'verifyBatch') {
 					const batchUi = this.getNodeParameter('batchClaims', itemIndex, {}) as IDataObject;
 					const entries = ((batchUi.claim ?? []) as IDataObject[]).filter(
@@ -4356,83 +4574,95 @@ export class Lenz implements INodeType {
 					}
 
 					const webhookUrl = readText('webhookUrl', itemIndex, '');
-					const visibility = this.getNodeParameter('visibility', itemIndex, '') as string;
-					const depth = this.getNodeParameter('depth', itemIndex, 'standard') as string;
+					const batchVisibility = this.getNodeParameter('visibility', itemIndex, '') as string;
 
-					const body: IDataObject = {
-						claims: entries.map((entry) => {
-							const claimBody: IDataObject = { text: textOf(entry.text) ?? '' };
-							const entryLanguage = textOf(entry.language) ?? '';
-							const entrySourceUrl = textOf(entry.sourceUrl) ?? '';
-							const entryVisibility = textOf(entry.visibility) ?? '';
-							const entryDepth = textOf(entry.depth) ?? '';
-							if (entryLanguage) {
-								claimBody.language = entryLanguage;
-							}
-							if (entrySourceUrl) {
-								claimBody.source_url = entrySourceUrl;
-							}
-							if (entryVisibility) {
-								claimBody.visibility = entryVisibility;
-							}
-							// Left off entirely when the row says "Batch Default", so the
-							// batch-wide value applies. Sending '' instead would fail the
-							// API's enum, and sending the resolved default would hide which
-							// rows were actually overridden.
-							if (entryDepth) {
-								claimBody.depth = entryDepth;
-							}
-							return claimBody;
-						}),
-					};
-					if (language) {
-						body.language = language;
+					// Partition rows by effective (visibility, language) so a per-row
+					// `private` override or language override is never silently widened
+					// to the batch-wide setting on POST /check.
+					interface BatchGroup {
+						visibility: string;
+						language: string;
+						rows: Array<{ originalIndex: number; text: string }>;
 					}
-					if (webhookUrl) {
-						body.webhook_url = webhookUrl;
-					}
-					if (visibility) {
-						body.visibility = visibility;
-					}
-					if (depth) {
-						body.depth = depth;
-					}
-
-					const accepted = await lenzRequest('POST', '/verify/batch', body, {
-						idempotent: { operation, itemIndex },
+					const groupsByKey = new Map<string, BatchGroup>();
+					entries.forEach((entry, idx) => {
+						const rowVisibility = (textOf(entry.visibility) ?? '') || batchVisibility;
+						const rowLanguage = (textOf(entry.language) ?? '') || (language ?? '');
+						const key = `${rowVisibility}|${rowLanguage}`;
+						let group = groupsByKey.get(key);
+						if (!group) {
+							group = { visibility: rowVisibility, language: rowLanguage, rows: [] };
+							groupsByKey.set(key, group);
+						}
+						group.rows.push({ originalIndex: idx, text: textOf(entry.text) ?? '' });
 					});
-					pendingBatchId = typeof accepted.batch_id === 'string' ? accepted.batch_id : '';
-					returnData.push(...spawnedTaskItems(accepted, itemIndex));
+
+					const emittedByOriginalIndex: Array<IDataObject | undefined> = new Array(entries.length);
+					let firstBatchId = '';
+					for (const group of groupsByKey.values()) {
+						const body: IDataObject = {
+							verifier: 'fact',
+							items: group.rows.map((r) => ({ statement: r.text })),
+							wait: false,
+							suggest_rewrite: true,
+						};
+						if (group.language) {
+							body.language = group.language;
+						}
+						if (webhookUrl) {
+							body.webhook_url = webhookUrl;
+						}
+						if (group.visibility) {
+							body.visibility = group.visibility;
+						}
+
+						const accepted = await submitJob('/check', body, operation, itemIndex, 'check_id');
+						const checkId = (accepted.check_id as string) ?? '';
+						if (!checkId) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Lenz accepted the batch but returned no check_id, so the check cannot be fetched',
+								{ itemIndex },
+							);
+						}
+						if (!firstBatchId) {
+							firstBatchId = checkId;
+							pendingBatchId = checkId;
+						}
+						pendingBatchCheckIds.push(checkId);
+						acceptedJobs.push(`check_id ${checkId}`);
+						const status = (accepted.status as string) ?? 'queued';
+						group.rows.forEach((row, groupIdx) => {
+							const itemTaskId = group.rows.length > 1 ? `${checkId}:${groupIdx}` : checkId;
+							emittedByOriginalIndex[row.originalIndex] = {
+								batch_id: firstBatchId,
+								check_id: checkId,
+								task_id: itemTaskId,
+								claim_text: row.text,
+								status,
+								partial: false,
+							};
+						});
+					}
+					for (const item of emittedByOriginalIndex) {
+						if (item) {
+							returnData.push({
+								json: item,
+								pairedItem: { item: itemIndex },
+							});
+						}
+					}
 					continue;
 				} else if (operation === 'select') {
-					const taskId = readText('taskId', itemIndex);
-					const selected = ((this.getNodeParameter('selectedClaims', itemIndex, []) as unknown[]) ?? [])
-						.map((text) => textOf(text) ?? '')
-						.filter((text) => text !== '');
-					if (!taskId || !selected.length) {
-						returnData.push({
-							json: { skipped: true, reason: 'empty_input' },
-							pairedItem: { item: itemIndex },
-						});
-						continue;
-					}
-					if (selected.length > BATCH_MAX_CLAIMS) {
-						throw new NodeOperationError(
-							this.getNode(),
-							`At most ${BATCH_MAX_CLAIMS} claims can be selected, got ${selected.length}`,
-							{ itemIndex },
-						);
-					}
-
-					const accepted = await lenzRequest(
-						'POST',
-						`/verify/${encodeURIComponent(taskId)}/select`,
-						{ texts: selected },
-						{ idempotent: { operation, itemIndex } },
+					throw new NodeOperationError(
+						this.getNode(),
+						'Select Claims has been retired and is no longer supported.',
+						{
+							itemIndex,
+							description:
+								'Use Extract Statements (Extract resource) followed by Check Statements (Check resource), or use Review Draft (Review resource) to check a whole document.',
+						},
 					);
-					pendingBatchId = typeof accepted.batch_id === 'string' ? accepted.batch_id : '';
-					returnData.push(...spawnedTaskItems(accepted, itemIndex));
-					continue;
 				} else if (operation === 'assess') {
 					const text = readText('text', itemIndex);
 					if (!text) {
@@ -4443,81 +4673,46 @@ export class Lenz implements INodeType {
 						continue;
 					}
 
-					const body: IDataObject = { text };
+					const body: IDataObject = {
+						verifier: 'fact',
+						items: [{ statement: text }],
+					};
 					if (language) {
 						body.language = language;
 					}
-					// Sent only when asked for, so a request with it off is the body this
-					// node has always sent (and fingerprints into the same Idempotency-Key).
 					const suggestRewrite = this.getNodeParameter('suggestRewrite', itemIndex, false) as boolean;
 					if (suggestRewrite) {
 						body.suggest_rewrite = true;
 					}
-					const result = await lenzRequest('POST', '/assess', body, {
-						idempotent: { operation, itemIndex },
-					});
-					const claims = (result.claims ?? []) as IDataObject[];
-					// A failed row has no verdict on the current shape (status
-					// 'failed', verdict null); this node has always shown such a
-					// row as verdict 'Error' with confidence 'low'.
-					const rowFailed = (c: IDataObject) => c.status === 'failed';
-					const noCheckable = nothingCheckable(result, claims);
-					if (!claims.length) {
-						responseData = {
-							status: 'no_claim',
-							// This node's sentence for a no-claim answer.
-							message:
-								result.failure && typeof result.failure === 'object'
-									? 'No verifiable claim detected'
-									: 'No verifiable factual claim was detected.',
-							// Always empty; the key stays for saved workflows.
-							candidate_claims: [],
-							not_a_claim: noCheckable,
-						};
+					const accepted = await submitJob('/check', body, operation, itemIndex, 'check_id');
+					const checkId = (accepted.check_id as string) ?? '';
+					if (checkId) {
+						acceptedJobs.push(`check_id ${checkId}`);
+					}
+					const state = accepted.status as string | undefined;
+					if (state === 'completed' || state === 'failed' || state === 'cancelled') {
+						responseData = mapCheckToLegacyAssess(accepted, suggestRewrite, language);
 					} else {
-						responseData = {
-							status: 'ok',
-							not_a_claim: noCheckable,
-							claims: claims.map((c) => {
-								const failure = asObject(c.failure);
-								const failed = rowFailed(c);
-								return {
-									claim: c.claim ?? '',
-									verdict: c.verdict ?? (failed ? 'Error' : null),
-									confidence: c.confidence ?? (failed ? 'low' : null),
-									passed: isPassingVerdict((c.verdict ?? null) as string | undefined),
-									language: c.language ?? '',
-									verification_url: c.verification_url ?? null,
-									// A reviewer's note, not a checked source. Null on Error rows, and
-									// absent from a response stored before the API added it, which
-									// Lenz replays for 24h on a reused Idempotency-Key.
-									rationale: typeof c.rationale === 'string' ? c.rationale : null,
-									// The pages the reviewers looked at: titles and links, not
-									// checked sources. `[]` on an Error row and on a response from
-									// an API that does not send the key.
-									searched_pages: readSearchedPages(c.searched_pages),
-									// Why an Error row has no verdict (`no_claim`,
-									// `upstream_unavailable`, `internal`), null on a verdict row.
-									error_code:
-										failed && typeof failure.code === 'string'
-											? (nodeNoClaimWord(failure.code) as string)
-											: null,
-									// Other claims found in a compound item that were not assessed.
-									identified_claims: Array.isArray(c.more_claims)
-										? c.more_claims.filter((x): x is string => typeof x === 'string')
-										: [],
-									// One-sentence hint on what to send next when a row failed, null otherwise.
-									hint: typeof failure.hint === 'string' ? failure.hint : null,
-									// Only with Suggest Rewrite on, so a node without it keeps the
-									// keys it always had. Null when the row has no rewrite (not False
-									// or Mostly False with high confidence, an Error row, or a
-									// response that predates the field).
-									...(suggestRewrite
-										? { suggested_rewrite: typeof c.suggested_rewrite === 'string' ? c.suggested_rewrite : null }
-										: {}),
-								};
-							}),
+						if (!checkId) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Lenz accepted the claim but returned no check_id, so the check cannot be polled',
+								{ itemIndex },
+							);
+						}
+						pendingJob = {
+							key: 'check_id',
+							id: checkId,
+							receipt: `The check was accepted and is running: fetch it with Get Check using check_id ${checkId}.`,
 						};
+						const polled = await pollJob(
+							`/checks/${encodeURIComponent(checkId)}`,
+							itemIndex,
+							POLL_TIMEOUT_MS / 1000,
+						);
+						responseData = polled.terminal
+							? mapCheckToLegacyAssess(polled.terminal, suggestRewrite, language)
+							: jobTimeout('check_id', checkId, 'Get Check', polled);
 					}
 				} else if (operation === 'extract') {
 					const inputSource = this.getNodeParameter('inputSource', itemIndex, 'text') as string;
@@ -4657,18 +4852,15 @@ export class Lenz implements INodeType {
 						continue;
 					}
 					const includeAudit = this.getNodeParameter('includeAudit', itemIndex, false) as boolean;
-					const detail = await lenzRequest('GET', `/verifications/${encodeURIComponent(verificationId)}`);
-					// A stored record can be a failure too — reporting that as
-					// `completed` with a null verdict hides why it stopped, and
-					// drops the fields an IF node is supposed to branch on.
-					responseData =
-						detail.status === 'failed'
-							? {
-									status: 'failed',
-									verification_id: detail.verification_id ?? verificationId,
-									...failureFields(detail),
-								}
-							: mapCompletedVerification(detail, includeAudit);
+					const { checkId, findingIndex } = splitCheckTaskId(verificationId);
+					const detail = await lenzRequest('GET', `/checks/${encodeURIComponent(checkId)}`);
+					responseData = mapCheckToLegacyVerify(
+						detail,
+						verificationId,
+						includeAudit,
+						this.getNode().typeVersion ?? 1,
+						findingIndex,
+					);
 				} else if (operation === 'deleteVerification') {
 					const verificationId = readText('verificationId', itemIndex);
 					if (!verificationId) {
@@ -4678,7 +4870,18 @@ export class Lenz implements INodeType {
 						});
 						continue;
 					}
-					responseData = await lenzRequest('DELETE', `/verifications/${encodeURIComponent(verificationId)}`);
+					const { checkId, indexed } = splitCheckTaskId(verificationId);
+					if (indexed) {
+						throw new NodeOperationError(
+							this.getNode(),
+							`Cannot delete a single claim from a multi-claim check (${checkId}).`,
+							{
+								itemIndex,
+								description: `Use Delete Check (Check resource) with check_id ${checkId} to delete the entire batch check.`,
+							},
+						);
+					}
+					responseData = await lenzRequest('DELETE', `/checks/${encodeURIComponent(checkId)}`);
 				} else if (operation === 'listVerifications') {
 					const returnAll = this.getNodeParameter('returnAll', itemIndex, false) as boolean;
 					const limit = returnAll
@@ -4687,34 +4890,25 @@ export class Lenz implements INodeType {
 
 					let page = 1;
 					let collected = 0;
-					// ONE page size for the whole walk. The server computes the
-					// offset as (page - 1) * page_size, so the size must not change
-					// between requests: it used to shrink to `limit - collected`,
-					// and with Limit 150 that asked for page 1 at size 100 (rows
-					// 1-100) then page 2 at size 50 — which is rows 51-100 again.
-					// Rows 51-100 came back twice and 101-150 never came back at
-					// all, silently. The per-item `collected >= limit` check below
-					// trims the overshoot on the last page instead.
 					const pageSize = returnAll ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, limit);
-					// Page until the server's reported total is covered (or the caller's
-					// limit is reached). A short page also stops the loop, so a shrinking
-					// result set can't spin forever.
 					while (collected < limit) {
-						const response = await lenzRequest('GET', '/verifications', undefined, {
-							qs: { page, page_size: pageSize },
+						const response = await lenzRequest('GET', '/checks', undefined, {
+							qs: { page, page_size: pageSize, verifier: 'fact' },
 						});
 						const pageItems = (response.items ?? []) as IDataObject[];
-						for (const verification of pageItems) {
+						for (const checkItem of pageItems) {
 							if (collected >= limit) {
 								break;
 							}
-							// The API sends `completed_at` where this node's output has
-							// always had `modified_at`.
-							if ('completed_at' in verification) {
-								verification.modified_at = modifiedAtOf(verification);
+							const item: IDataObject = {
+								...withPassed(checkItem),
+								...(checkItem.check_id !== undefined ? { verification_id: checkItem.check_id } : {}),
+							};
+							if ('completed_at' in checkItem) {
+								item.modified_at = modifiedAtOf(checkItem);
 							}
 							returnData.push({
-								json: verification,
+								json: item,
 								pairedItem: { item: itemIndex },
 							});
 							collected += 1;
@@ -4727,28 +4921,15 @@ export class Lenz implements INodeType {
 					}
 					continue;
 				} else if (operation === 'listRelated') {
-					const verificationId = readText('verificationId', itemIndex);
-					if (!verificationId) {
-						returnData.push({
-							json: { skipped: true, reason: 'empty_input' },
-							pairedItem: { item: itemIndex },
-						});
-						continue;
-					}
-					const relatedLimit = this.getNodeParameter('relatedLimit', itemIndex, 5) as number;
-					const response = await lenzRequest(
-						'GET',
-						`/verifications/${encodeURIComponent(verificationId)}/related`,
-						undefined,
-						{ qs: { limit: relatedLimit } },
+					throw new NodeOperationError(
+						this.getNode(),
+						'List Related has been retired and is no longer supported.',
+						{
+							itemIndex,
+							description:
+								'The related verifications endpoint has been retired. Use Get Many Checks (Check resource) or Get Many Reviews (Review resource) to browse your stored runs.',
+						},
 					);
-					for (const related of (response.items ?? []) as IDataObject[]) {
-						returnData.push({
-							json: related,
-							pairedItem: { item: itemIndex },
-						});
-					}
-					continue;
 				} else if (operation === 'reviewDraft') {
 					const inputSource = this.getNodeParameter('inputSource', itemIndex, 'text') as string;
 
@@ -4817,6 +4998,37 @@ export class Lenz implements INodeType {
 							);
 						}
 					}
+					const rawReviewVerifiers = isV2 ? options.verifiers : undefined;
+					let reviewVerifiers: FindingVerifier[] = [];
+					if (rawReviewVerifiers !== undefined && rawReviewVerifiers !== null) {
+						let rawEntries: unknown[];
+						if (Array.isArray(rawReviewVerifiers)) {
+							rawEntries = rawReviewVerifiers;
+						} else if (typeof rawReviewVerifiers === 'string') {
+							rawEntries = rawReviewVerifiers.split(',');
+						} else {
+							failOption('Verifiers must be a list of verifier names');
+							rawEntries = [];
+						}
+						const cleaned: string[] = [];
+						for (const entry of rawEntries) {
+							if (typeof entry !== 'string') {
+								failOption('Verifiers must contain only verifier names');
+							}
+							const trimmed = (entry as string).trim();
+							if (trimmed) cleaned.push(trimmed);
+						}
+						const invalid = cleaned.filter(
+							(v) => !VALID_REVIEW_VERIFIER_SET.has(v as FindingVerifier),
+						);
+						if (invalid.length > 0) {
+							failOption(
+								`Invalid Verifiers value(s): ${invalid.join(', ')}. Allowed values: ${VALID_REVIEW_VERIFIERS.join(', ')}`,
+							);
+						}
+						const chosen = new Set(cleaned);
+						reviewVerifiers = VALID_REVIEW_VERIFIERS.filter((v) => chosen.has(v));
+					}
 					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
 					const suppliedSources = parseSuppliedSources(
 						(additionalFields.supplied_sources as IDataObject | undefined)?.sources,
@@ -4832,6 +5044,7 @@ export class Lenz implements INodeType {
 						if (webhookUrl) fields.webhook_url = webhookUrl;
 						fields.max_checks = String(budget.max_checks);
 						if (budget.suggest_edits !== undefined) fields.suggest_edits = String(budget.suggest_edits);
+						if (reviewVerifiers.length > 0) fields.verifiers = JSON.stringify(reviewVerifiers);
 						if (suppliedSources.length > 0) fields.supplied_sources = JSON.stringify(suppliedSources);
 						if (reviewExcludeSources.length > 0) {
 							fields.exclude_sources = JSON.stringify(reviewExcludeSources);
@@ -4856,6 +5069,9 @@ export class Lenz implements INodeType {
 						if (visibility) body.visibility = visibility;
 						if (webhookUrl) body.webhook_url = webhookUrl;
 						Object.assign(body, budget);
+						if (reviewVerifiers.length > 0) {
+							body.verifiers = reviewVerifiers;
+						}
 						if (suppliedSources.length > 0) {
 							body.supplied_sources = suppliedSources;
 						}
@@ -5105,10 +5321,10 @@ export class Lenz implements INodeType {
 								.split(/[\n,]+/)
 								.map((s) => s.trim())
 								.filter(Boolean);
-							if (excludeList.length > 20) {
+							if (excludeList.length > MAX_EXCLUDE_SOURCES) {
 								throw new NodeOperationError(
 									this.getNode(),
-									`Exclude Sources can hold at most 20 entries, got ${excludeList.length}`,
+									`Exclude Sources can hold at most ${MAX_EXCLUDE_SOURCES} entries, got ${excludeList.length}`,
 									{ itemIndex },
 								);
 							}
@@ -5195,9 +5411,119 @@ export class Lenz implements INodeType {
 					responseData = withPassed(
 						await lenzRequest('POST', `/checks/${encodeURIComponent(checkId)}/cancel`),
 					);
+				} else if (operation === 'deleteCheck') {
+					const checkId = readText('checkId', itemIndex);
+					if (!checkId) {
+						returnData.push({
+							json: { skipped: true, reason: 'empty_input' },
+							pairedItem: { item: itemIndex },
+						});
+						continue;
+					}
+					responseData = await lenzRequest('DELETE', `/checks/${encodeURIComponent(checkId)}`);
+				} else if (operation === 'listChecks') {
+					const returnAll = this.getNodeParameter('returnAll', itemIndex, false) as boolean;
+					const limit = returnAll
+						? Number.POSITIVE_INFINITY
+						: (this.getNodeParameter('limit', itemIndex, 50) as number);
+					const filters = this.getNodeParameter('checkFilters', itemIndex, {}) as IDataObject;
+					const extraQs: IDataObject = {};
+					const verifierFilter = textOf(filters.verifier) ?? '';
+					if (verifierFilter) extraQs.verifier = verifierFilter;
+					const reviewIdFilter = textOf(filters.reviewId) ?? '';
+					if (reviewIdFilter) extraQs.review_id = reviewIdFilter;
+					const statusFilter = textOf(filters.status) ?? '';
+					if (statusFilter) extraQs.status = statusFilter;
+					const createdAfterFilter = textOf(filters.createdAfter) ?? '';
+					if (createdAfterFilter) extraQs.created_after = createdAfterFilter;
+
+					let page = 1;
+					let collected = 0;
+					const pageSize = returnAll ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, limit);
+					while (collected < limit) {
+						const response = await lenzRequest('GET', '/checks', undefined, {
+							qs: { page, page_size: pageSize, ...extraQs },
+						});
+						const pageItems = (response.items ?? []) as IDataObject[];
+						for (const checkItem of pageItems) {
+							if (collected >= limit) {
+								break;
+							}
+							returnData.push({
+								json: withPassed(checkItem),
+								pairedItem: { item: itemIndex },
+							});
+							collected += 1;
+						}
+						const total = (response.total as number) ?? 0;
+						if (pageItems.length < pageSize || collected >= total) {
+							break;
+						}
+						page += 1;
+					}
+					continue;
+				} else if (operation === 'listCertificates') {
+					const returnAll = this.getNodeParameter('returnAll', itemIndex, false) as boolean;
+					const limit = returnAll
+						? Number.POSITIVE_INFINITY
+						: (this.getNodeParameter('limit', itemIndex, 50) as number);
+					const filters = this.getNodeParameter('certificateFilters', itemIndex, {}) as IDataObject;
+					const extraQs: IDataObject = {};
+					const statusFilter = textOf(filters.status) ?? '';
+					if (statusFilter) extraQs.status = statusFilter;
+					const reviewIdFilter = textOf(filters.reviewId) ?? '';
+					if (reviewIdFilter) extraQs.review_id = reviewIdFilter;
+					const checkIdFilter = textOf(filters.checkId) ?? '';
+					if (checkIdFilter) extraQs.check_id = checkIdFilter;
+					const createdAfterFilter = textOf(filters.createdAfter) ?? '';
+					if (createdAfterFilter) extraQs.created_after = createdAfterFilter;
+
+					let page = 1;
+					let collected = 0;
+					const pageSize = returnAll ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, limit);
+					while (collected < limit) {
+						const response = await lenzRequest('GET', '/certificates', undefined, {
+							qs: { page, page_size: pageSize, ...extraQs },
+						});
+						const pageItems = (response.items ?? []) as IDataObject[];
+						for (const certificate of pageItems) {
+							if (collected >= limit) {
+								break;
+							}
+							returnData.push({
+								json: certificate,
+								pairedItem: { item: itemIndex },
+							});
+							collected += 1;
+						}
+						const total = (response.total as number) ?? 0;
+						if (pageItems.length < pageSize || collected >= total) {
+							break;
+						}
+						page += 1;
+					}
+					continue;
+				} else if (operation === 'getCertificate') {
+					const certificateId = readText('certificateId', itemIndex);
+					if (!certificateId) {
+						returnData.push({
+							json: { skipped: true, reason: 'empty_input' },
+							pairedItem: { item: itemIndex },
+						});
+						continue;
+					}
+					responseData = await lenzRequest('GET', `/certificates/${encodeURIComponent(certificateId)}`);
 				} else if (operation === 'checkCitations') {
 					const input = this.getNodeParameter('citationInput', itemIndex, 'text') as string;
-					const body: IDataObject = {};
+					const wait = this.getNodeParameter('waitForCompletion', itemIndex, true) as boolean;
+					const options = this.getNodeParameter('citationOptions', itemIndex, {}) as IDataObject;
+					const waitSeconds = wait ? readWaitSeconds(itemIndex, jobWait(options.maxWaitSeconds)) : 0;
+					const webhookUrl = String(options.webhookUrl ?? '').trim();
+					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
+					const suppliedSources = parseSuppliedSources(
+						(additionalFields.supplied_sources as IDataObject | undefined)?.sources,
+					);
+
 					if (input === 'pairs') {
 						const raw = this.getNodeParameter('citationPairs', itemIndex, {}) as {
 							pair?: Array<{
@@ -5240,7 +5566,55 @@ export class Lenz implements INodeType {
 							});
 							continue;
 						}
-						body.pairs = pairs;
+						if (pairs.length > BATCH_MAX_CLAIMS) {
+							throw new NodeOperationError(
+								this.getNode(),
+								`A citation check can hold at most ${BATCH_MAX_CLAIMS} pairs, got ${pairs.length}`,
+								{ itemIndex },
+							);
+						}
+						const body: IDataObject = { verifier: 'citation', items: pairs };
+						if (!wait) body.wait = false;
+						if (language) body.language = language;
+						if (webhookUrl) body.webhook_url = webhookUrl;
+						if (suppliedSources.length > 0) body.supplied_sources = suppliedSources;
+
+						const accepted = await submitJob('/check', body, operation, itemIndex, 'check_id');
+						const checkId = (accepted.check_id as string) ?? '';
+						if (!checkId) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Lenz accepted the citations but returned no check_id, so the check cannot be fetched',
+								{ itemIndex },
+							);
+						}
+						acceptedJobs.push(`check_id ${checkId}`);
+						pendingJob = {
+							key: 'citecheck_id',
+							id: checkId,
+							receipt: `The citation check was accepted and is running: fetch it with Get Check (or Get Citation Check) using check_id ${checkId}.`,
+						};
+						const state = accepted.status as string | undefined;
+						if (!wait && state !== 'completed' && state !== 'failed' && state !== 'cancelled') {
+							responseData = {
+								status: state ?? 'queued',
+								citecheck_id: checkId,
+								check_id: checkId,
+								message:
+									'Submitted. Fetch it with Get Check (or Get Citation Check) using this ID, or wait for the webhook.',
+							};
+						} else if (state === 'completed' || state === 'failed' || state === 'cancelled') {
+							responseData = withLegacyCitationOutput(accepted, checkId);
+						} else {
+							const polled = await pollJob(
+								`/checks/${encodeURIComponent(checkId)}`,
+								itemIndex,
+								waitSeconds,
+							);
+							responseData = polled.terminal
+								? withLegacyCitationOutput(polled.terminal, checkId)
+								: jobTimeout('citecheck_id', checkId, 'Get Citation Check', polled);
+						}
 					} else {
 						const text = readText('citationText', itemIndex);
 						if (!text) {
@@ -5250,9 +5624,6 @@ export class Lenz implements INodeType {
 							});
 							continue;
 						}
-						body.text = text;
-						// The widget's limits are a UI hint; an expression walks past them,
-						// and the API answers 422 for anything outside 1-20.
 						const rawMax = this.getNodeParameter('maxCitations', itemIndex, 20);
 						const maxCitations = Number(rawMax);
 						if (rawMax === '' || !Number.isInteger(maxCitations) || maxCitations < 1 || maxCitations > 20) {
@@ -5262,53 +5633,48 @@ export class Lenz implements INodeType {
 								{ itemIndex },
 							);
 						}
-						body.max_citations = maxCitations;
-					}
-					const wait = this.getNodeParameter('waitForCompletion', itemIndex, true) as boolean;
-					const options = this.getNodeParameter('citationOptions', itemIndex, {}) as IDataObject;
-					const waitSeconds = wait ? readWaitSeconds(itemIndex, jobWait(options.maxWaitSeconds)) : 0;
-					if (language) body.language = language;
-					const webhookUrl = String(options.webhookUrl ?? '').trim();
-					if (webhookUrl) body.webhook_url = webhookUrl;
-					const additionalFields = this.getNodeParameter('additionalFields', itemIndex, {}) as IDataObject;
-					const suppliedSources = parseSuppliedSources(
-						(additionalFields.supplied_sources as IDataObject | undefined)?.sources,
-					);
-					if (suppliedSources.length > 0) {
-						body.supplied_sources = suppliedSources;
-					}
-
-					const accepted = await submitJob('/citecheck', body, operation, itemIndex, 'citecheck_id');
-					const citecheckId = (accepted.citecheck_id as string) ?? '';
-					if (!citecheckId) {
-						throw new NodeOperationError(
-							this.getNode(),
-							'Lenz accepted the citations but returned no citecheck_id, so the check cannot be fetched',
-							{ itemIndex },
-						);
-					}
-					acceptedJobs.push(`citecheck_id ${citecheckId}`);
-					pendingJob = {
-						key: 'citecheck_id',
-						id: citecheckId,
-						receipt: `The citation check was accepted and is running: fetch it with Get Citation Check using citecheck_id ${citecheckId}.`,
-					};
-					if (!wait) {
-						responseData = {
-							status: (accepted.status as string) ?? 'queued',
-							citecheck_id: citecheckId,
-							message:
-								'Submitted. Fetch it with Get Citation Check using this citecheck_id, or wait for the webhook.',
+						const body: IDataObject = {
+							text,
+							verifiers: ['citation'],
+							max_checks: maxCitations,
 						};
-					} else {
-						const polled = await pollJob(
-							`/citechecks/${encodeURIComponent(citecheckId)}`,
-							itemIndex,
-							waitSeconds,
-						);
-						responseData = polled.terminal
-							? withLegacyCitecheckPassed(polled.terminal)
-							: jobTimeout('citecheck_id', citecheckId, 'Get Citation Check', polled);
+						if (language) body.language = language;
+						if (webhookUrl) body.webhook_url = webhookUrl;
+						if (suppliedSources.length > 0) body.supplied_sources = suppliedSources;
+
+						const accepted = await submitJob('/review', body, operation, itemIndex, 'review_id');
+						const reviewId = (accepted.review_id as string) ?? '';
+						if (!reviewId) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Lenz accepted the citations but returned no review_id, so the check cannot be fetched',
+								{ itemIndex },
+							);
+						}
+						acceptedJobs.push(`review_id ${reviewId}`);
+						pendingJob = {
+							key: 'citecheck_id',
+							id: reviewId,
+							receipt: `The citation check was accepted and is running: fetch it with Get Review (or Get Citation Check) using review_id ${reviewId}.`,
+						};
+						if (!wait) {
+							responseData = {
+								status: (accepted.status as string) ?? 'queued',
+								citecheck_id: reviewId,
+								review_id: reviewId,
+								message:
+									'Submitted. Fetch it with Get Review (or Get Citation Check) using this ID, or wait for the webhook.',
+							};
+						} else {
+							const polled = await pollJob(
+								`/reviews/${encodeURIComponent(reviewId)}`,
+								itemIndex,
+								waitSeconds,
+							);
+							responseData = polled.terminal
+								? withLegacyCitationOutput(polled.terminal, reviewId)
+								: jobTimeout('citecheck_id', reviewId, 'Get Citation Check', polled);
+						}
 					}
 				} else if (operation === 'getCitationCheck') {
 					const citecheckId = readText('citecheckId', itemIndex);
@@ -5319,28 +5685,64 @@ export class Lenz implements INodeType {
 						});
 						continue;
 					}
-					responseData = withLegacyCitecheckPassed(
-						await lenzRequest('GET', `/citechecks/${encodeURIComponent(citecheckId)}`),
-					);
-				} else if (operation === 'cancelReview' || operation === 'cancelCitationCheck') {
-					const review = operation === 'cancelReview';
-					const id = readText(review ? 'reviewId' : 'citecheckId', itemIndex);
-					if (!id) {
+					let fetched: IDataObject;
+					try {
+						fetched = await lenzRequest('GET', `/checks/${encodeURIComponent(citecheckId)}`);
+					} catch (checkErr) {
+						if (statusCodeOf(checkErr) !== 404) {
+							throw describeApiError(this.getNode(), checkErr, itemIndex, {
+								message: (checkErr as Error).message,
+							});
+						}
+						try {
+							fetched = await lenzRequest('GET', `/reviews/${encodeURIComponent(citecheckId)}`);
+						} catch (reviewErr) {
+							const errToThrow = statusCodeOf(reviewErr) === 404 ? checkErr : reviewErr;
+							throw describeApiError(this.getNode(), errToThrow, itemIndex, {
+								message: (errToThrow as Error).message,
+							});
+						}
+					}
+					responseData = withLegacyCitationOutput(fetched, citecheckId);
+				} else if (operation === 'cancelReview') {
+					const reviewId = readText('reviewId', itemIndex);
+					if (!reviewId) {
 						returnData.push({
 							json: { skipped: true, reason: 'empty_input' },
 							pairedItem: { item: itemIndex },
 						});
 						continue;
 					}
-					// The API answers with the job as it stands afterwards (status
-					// cancelled, or completed/failed unchanged if it finished first), the
-					// same body Get Review / Get Citation Check return, so it gets the
-					// same `passed`. Repeating the call is safe: no Idempotency-Key.
-					const cancelled = await lenzRequest(
-						'POST',
-						`/${review ? 'reviews' : 'citechecks'}/${encodeURIComponent(id)}/cancel`,
-					);
-					responseData = review ? withPassed(cancelled) : withLegacyCitecheckPassed(cancelled);
+					const cancelled = await lenzRequest('POST', `/reviews/${encodeURIComponent(reviewId)}/cancel`);
+					responseData = withPassed(cancelled);
+				} else if (operation === 'cancelCitationCheck') {
+					const citecheckId = readText('citecheckId', itemIndex);
+					if (!citecheckId) {
+						returnData.push({
+							json: { skipped: true, reason: 'empty_input' },
+							pairedItem: { item: itemIndex },
+						});
+						continue;
+					}
+					let cancelled: IDataObject;
+					try {
+						cancelled = await lenzRequest('POST', `/checks/${encodeURIComponent(citecheckId)}/cancel`);
+					} catch (checkErr) {
+						if (statusCodeOf(checkErr) !== 404) {
+							throw describeApiError(this.getNode(), checkErr, itemIndex, {
+								message: (checkErr as Error).message,
+							});
+						}
+						try {
+							cancelled = await lenzRequest('POST', `/reviews/${encodeURIComponent(citecheckId)}/cancel`);
+						} catch (reviewErr) {
+							const errToThrow = statusCodeOf(reviewErr) === 404 ? checkErr : reviewErr;
+							throw describeApiError(this.getNode(), errToThrow, itemIndex, {
+								message: (errToThrow as Error).message,
+							});
+						}
+					}
+					responseData = withLegacyCitationOutput(cancelled, citecheckId);
 				} else if (operation === 'exportReview') {
 					const reviewId = readText('reviewId', itemIndex);
 					if (!reviewId) {
@@ -5485,6 +5887,9 @@ export class Lenz implements INodeType {
 					}
 					if (pendingBatchId) {
 						json.batch_id = pendingBatchId;
+					}
+					if (pendingBatchCheckIds.length > 0) {
+						json.accepted_check_ids = pendingBatchCheckIds;
 					}
 					const status = statusCodeOf(error);
 					if (status !== undefined) {

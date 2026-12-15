@@ -19,12 +19,22 @@ void sleep;
 
 const VERSIONS = [1, 1.1, 1.2, 1.3, 1.4];
 
-describe('every node version gives the 0.9.1 version 1.3 output', () => {
-	const names = Object.keys(canonicalCases);
+// Operations whose recorded responses come from surviving canonical endpoints.
+// Legacy operations (assess, verify*, *Verification*, select, checkCitations,
+// getCitationCheck) now route internally onto canonical /check, /checks, and /review
+// ahead of the Feb 1, 2027 sunset and are covered by canonical-endpoint tests.
+const CANONICAL_RECORDED_OPS = new Set(['usage', 'webhookSecret', 'extract', 'reviewDraft', 'getReview']);
 
-	it('covers every recorded case', () => {
-		expect(Object.keys(canonicalOutput).sort()).toEqual([...names].sort());
-		expect(names.length).toBeGreaterThan(265);
+describe('every node version gives the 0.9.1 version 1.3 output on canonical endpoints', () => {
+	const names = Object.keys(canonicalCases).filter((n) =>
+		CANONICAL_RECORDED_OPS.has(canonicalCases[n].operation),
+	);
+
+	it('covers every canonical recorded case', () => {
+		expect(names.length).toBeGreaterThan(100);
+		for (const name of names) {
+			expect(canonicalOutput[name]).toBeDefined();
+		}
 	});
 
 	const cases = VERSIONS.flatMap((version) => names.map((name) => [version, name] as const));

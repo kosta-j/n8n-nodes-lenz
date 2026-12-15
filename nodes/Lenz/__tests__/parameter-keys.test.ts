@@ -174,8 +174,19 @@ describe('Review resource parameter keys (saved in 0.8.0 workflows)', () => {
 			'maxChecks',
 			'maxWaitSeconds',
 			'suggestEdits',
+			'verifiers',
 			'webhookUrl',
 		]);
+		const verifiersOpt = v2Opts.find((o) => o.name === 'verifiers');
+		expect(verifiersOpt).toMatchObject({
+			displayName: 'Verifiers',
+			name: 'verifiers',
+			type: 'multiOptions',
+			default: [],
+		});
+		expect(
+			((verifiersOpt?.options as Array<{ value: string }>) ?? []).map((o) => o.value).sort(),
+		).toEqual(['citation', 'fact', 'logic', 'math', 'visual']);
 		const contextOpt = v2Opts.find((o) => o.name === 'context');
 		expect(contextOpt).toMatchObject({
 			displayName: 'Context',
@@ -228,5 +239,21 @@ describe('Review resource parameter keys (saved in 0.8.0 workflows)', () => {
 				},
 			},
 		});
+	});
+
+	it('canonical listChecks, deleteCheck, listCertificates, and getCertificate expose expected keys', () => {
+		expect(names('listChecks')).toEqual(expect.arrayContaining(['returnAll', 'limit', 'checkFilters']));
+		expect(names('deleteCheck')).toEqual(expect.arrayContaining(['checkId']));
+		expect(names('listCertificates')).toEqual(
+			expect.arrayContaining(['returnAll', 'limit', 'certificateFilters']),
+		);
+		expect(names('getCertificate')).toEqual(expect.arrayContaining(['certificateId']));
+		expect(collectionKeys('checkFilters')).toEqual(['createdAfter', 'reviewId', 'status', 'verifier']);
+		expect(collectionKeys('certificateFilters')).toEqual([
+			'checkId',
+			'createdAfter',
+			'reviewId',
+			'status',
+		]);
 	});
 });

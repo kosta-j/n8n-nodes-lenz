@@ -45,45 +45,97 @@ async function run(params: Record<string, unknown>, responder: Responder, contin
 	return result[0].map((item) => item.json as IDataObject);
 }
 
-const status = (body: unknown): Responder => (options) => {
-	if (options.method === 'POST') return { task_id: 'task_1' };
-	if (options.url === '/verify/status/task_1') return body;
+const checkStatus = (body: unknown): Responder => (options) => {
+	if (options.method === 'POST' && options.url === '/check') return { check_id: 'chk_1', status: 'queued' };
+	if (options.method === 'GET' && options.url === '/checks/chk_1') return body;
 	throw new Error(`unexpected request: ${options.method} ${options.url}`);
 };
 
 describe('recorded API responses', () => {
-	describe('a failed verification', () => {
+	describe('a failed verification (routed onto /check)', () => {
 		it('keeps failure_reason, failure_class and retryable, and says why', async () => {
 			const [json] = await run(
 				{ operation: 'verify', claim: 'x' },
-				status(shapes.statusFailedLive),
+				checkStatus({
+					check_id: 'chk_1',
+					verifier: 'fact',
+					status: 'failed',
+					failure: {
+						code: 'upstream_unavailable',
+						detail: 'Model providers are temporarily unavailable.',
+						failure_class: 'upstream_unavailable',
+						retryable: true,
+					},
+				}),
 			);
 			expect(json).toMatchObject({
 				status: 'failed',
 				passed: null,
-				task_id: 'task_1',
-				failure_reason: 'research_empty',
-				failure_class: 'insufficient_evidence',
-				retryable: false,
+				task_id: 'chk_1',
+				check_id: 'chk_1',
+				failure_reason: 'upstream_unavailable',
+				failure_class: 'upstream_unavailable',
+				retryable: true,
 				not_a_claim: false,
 			});
 			expect(String(json.message)).toMatch(/^Verification failed: .+/);
 			expect(String(json.message)).not.toContain('undefined');
 		});
 
-		it('keeps the durable failure code', async () => {
+		it('keeps the durable failure code on a failed finding', async () => {
 			const [json] = await run(
-				{ operation: 'verifyStatus', taskId: 'task_1' },
-				status(shapes.statusFailedDurable),
+				{ operation: 'verifyStatus', taskId: 'chk_1' },
+				checkStatus({
+					check_id: 'chk_1',
+					verifier: 'fact',
+					status: 'completed',
+					result: 'incomplete',
+					findings: [
+						{
+							index: 0,
+							verifier: 'fact',
+							status: 'failed',
+							triage: 'not_checked',
+							statement: 'x',
+							failure: {
+								code: 'internal',
+								detail: 'The check stopped unexpectedly.',
+								failure_class: 'internal',
+								retryable: false,
+							},
+						},
+					],
+				}),
 			);
-			expect(json.failure_reason).toBe('conclusion_failed');
+			expect(json.status).toBe('failed');
+			expect(json.failure_reason).toBe('internal');
 			expect(json.failure_class).toBe('internal');
 		});
 
 		it('reports nothing-to-check as failure_reason "not_a_claim" and not_a_claim true', async () => {
 			const [json] = await run(
-				{ operation: 'verifyStatus', taskId: 'task_1' },
-				status(shapes.statusNotAClaim),
+				{ operation: 'verifyStatus', taskId: 'chk_1' },
+				checkStatus({
+					check_id: 'chk_1',
+					verifier: 'fact',
+					status: 'completed',
+					result: 'incomplete',
+					findings: [
+						{
+							index: 0,
+							verifier: 'fact',
+							status: 'failed',
+							triage: 'not_checked',
+							statement: 'hello',
+							failure: {
+								code: 'no_checkable_claim',
+								detail: 'No verifiable claim found.',
+								failure_class: 'invalid_input',
+								retryable: false,
+							},
+						},
+					],
+				}),
 			);
 			expect(json.status).toBe('failed');
 			expect(json.failure_reason).toBe('not_a_claim');
@@ -92,70 +144,85 @@ describe('recorded API responses', () => {
 		});
 	});
 
-	describe('a paused verification', () => {
-		it('offers each claim under `text`, as the node always has', async () => {
-			const [json] = await run(
-				{ operation: 'verifyStatus', taskId: 'task_1' },
-				status(shapes.statusNeedsInput),
-			);
-			expect(json.status).toBe('needs_input');
-			const claims = json.claims as IDataObject[];
-			expect(claims.map((c) => c.text)).toEqual([
-				'The Earth is round.',
-				'Water boils at 100C at sea level.',
-			]);
-			// The API's own `claim` stays beside it.
-			expect(claims.map((c) => c.claim)).toEqual(claims.map((c) => c.text));
+	describe('a completed verification (routed onto /checks/{id})', () => {
+		const completedCheck = (completedAt: string): IDataObject => ({
+			check_id: 'chk_1',
+			verifier: 'fact',
+			status: 'completed',
+			result: 'clean',
+			language: 'en',
+			created_at: '2026-09-01T10:00:00.000000+00:00',
+			completed_at: completedAt,
+			findings: [
+				{
+					index: 0,
+					verifier: 'fact',
+					status: 'completed',
+					triage: 'ok',
+					statement: 'The Earth is round.',
+					verdict: 'Accurate',
+					confidence: 'high',
+					rationale: 'Satellite measurements confirm Earth is an oblate spheroid.',
+					fact: {
+						url: 'https://lenz.io/workbench/ab6b91fe',
+						sources: [{ title: 'NASA', url: 'https://nasa.example/shape' }],
+					},
+				},
+			],
 		});
-	});
 
-	describe('a completed verification', () => {
 		it('leaves modified_at null when it finished on the day it was created', async () => {
 			const [json] = await run(
-				{ operation: 'verifyStatus', taskId: 'task_1' },
-				status(shapes.statusCompletedSameDay),
+				{ operation: 'verifyStatus', taskId: 'chk_1' },
+				checkStatus(completedCheck('2026-09-01T16:00:00.000000+00:00')),
 			);
 			expect(json.status).toBe('completed');
-			expect(json.url).toBe('https://lenz.io/c/the-earth-is-round-ab6b91fe');
+			expect(json.url).toBe('https://lenz.io/workbench/ab6b91fe');
 			expect(json.modified_at).toBeNull();
 		});
 
 		it('sets modified_at when it finished on a later UTC day', async () => {
 			const [json] = await run(
-				{ operation: 'verifyStatus', taskId: 'task_1' },
-				status(shapes.statusCompletedCrossesMidnight),
+				{ operation: 'verifyStatus', taskId: 'chk_1' },
+				checkStatus(completedCheck('2026-09-02T00:03:00.000000+00:00')),
 			);
-			expect(json.url).toBe('https://lenz.io/c/the-earth-is-round-ab6b91fe');
+			expect(json.url).toBe('https://lenz.io/workbench/ab6b91fe');
 			expect(json.modified_at).toBe('2026-09-02T00:03:00.000000+00:00');
 			expect(json).not.toHaveProperty('completed_at');
 		});
 
-		it('reads a stored verification the same way', async () => {
+		it('reads a stored verification the same way via GET /checks/{id}', async () => {
 			const [json] = await run(
-				{ operation: 'getVerification', verificationId: 'ver_1' },
-				() => shapes.storedVerification,
+				{ operation: 'getVerification', verificationId: 'chk_1' },
+				() => completedCheck('2026-09-01T16:00:00.000000+00:00'),
 			);
 			expect(json.status).toBe('completed');
-			expect(json.verdict).toEqual(expect.any(String));
-			expect(json.url).toBe('https://lenz.io/c/the-earth-is-round-0cce5f94');
+			expect(json.verdict).toBe('True');
+			expect(json.url).toBe('https://lenz.io/workbench/ab6b91fe');
 			expect(json).toHaveProperty('modified_at');
 			expect(json).not.toHaveProperty('completed_at');
 		});
 	});
 
-	describe('receipts', () => {
-		it('emits chain_id, null: the API sends none', async () => {
+	describe('receipts and retired operations', () => {
+		it('verify async returns check_id, task_id, and chain_id: null', async () => {
 			const [json] = await run({ operation: 'verify', claim: 'x', waitForCompletion: false }, () => ({
-				...(shapes.submitReceipt as IDataObject),
+				check_id: 'chk_1',
+				status: 'queued',
 			}));
 			expect(json.status).toBe('queued');
+			expect(json.task_id).toBe('chk_1');
+			expect(json.check_id).toBe('chk_1');
 			expect(json.chain_id).toBeNull();
 		});
 
 		it('batch items carry the claim under `claim_text`', async () => {
 			const out = await run(
-				{ operation: 'verifyBatch', batchClaims: { claim: [{ text: 'a' }, { text: 'b' }] } },
-				() => shapes.batchReceipt,
+				{
+					operation: 'verifyBatch',
+					batchClaims: { claim: [{ text: 'The Earth is round.' }, { text: 'Water boils at 100C at sea level.' }] },
+				},
+				() => ({ check_id: 'chk_batch', status: 'queued' }),
 			);
 			expect(out.map((j) => j.claim_text)).toEqual([
 				'The Earth is round.',
@@ -164,22 +231,22 @@ describe('recorded API responses', () => {
 			expect(out.every((j) => !('claim' in j))).toBe(true);
 		});
 
-		it('select items carry the claim under `claim_text`', async () => {
-			const out = await run(
-				{ operation: 'select', taskId: 'task_1', selectedClaims: ['a'] },
-				() => shapes.selectReceipt,
-			);
-			expect(out.length).toBeGreaterThan(0);
-			for (const j of out) {
-				expect(j.claim_text).toEqual(expect.any(String));
-				expect(j).not.toHaveProperty('claim');
-			}
+		it('retired select returns an actionable error', async () => {
+			await expect(
+				run({ operation: 'select', taskId: 'task_1', selectedClaims: ['a'] }, () => ({})),
+			).rejects.toThrow(/Select Claims has been retired/);
 		});
 	});
 
-	describe('Assess', () => {
+	describe('Assess (routed onto POST /check)', () => {
 		it('keeps status "no_claim" and sets not_a_claim when nothing is checkable', async () => {
-			const [json] = await run({ operation: 'assess', text: 'hi' }, () => shapes.assessNoClaim);
+			const [json] = await run({ operation: 'assess', text: 'hi' }, () => ({
+				check_id: 'chk_nc',
+				verifier: 'fact',
+				status: 'failed',
+				findings: [],
+				failure: { code: 'no_checkable_claim', detail: 'No verifiable claim.' },
+			}));
 			expect(json.status).toBe('no_claim');
 			expect(json.not_a_claim).toBe(true);
 			expect(json.candidate_claims).toEqual([]);
@@ -187,7 +254,30 @@ describe('recorded API responses', () => {
 		});
 
 		it('shows a failed row as verdict "Error", confidence "low"', async () => {
-			const [json] = await run({ operation: 'assess', text: 'hi' }, () => shapes.assessAllErrorRows);
+			const [json] = await run({ operation: 'assess', text: 'hi' }, () => ({
+				check_id: 'chk_err',
+				verifier: 'fact',
+				status: 'completed',
+				result: 'incomplete',
+				findings: [
+					{
+						index: 0,
+						verifier: 'fact',
+						status: 'failed',
+						triage: 'not_checked',
+						statement: 'hi',
+						failure: { code: 'no_checkable_claim', hint: 'Send a factual statement.' },
+					},
+					{
+						index: 1,
+						verifier: 'fact',
+						status: 'failed',
+						triage: 'not_checked',
+						statement: 'hello',
+						failure: { code: 'no_checkable_claim', hint: 'Send a factual statement.' },
+					},
+				],
+			}));
 			expect(json.status).toBe('ok');
 			expect(json.not_a_claim).toBe(true);
 			const rows = json.claims as IDataObject[];
@@ -202,19 +292,75 @@ describe('recorded API responses', () => {
 		});
 
 		it('maps a mixed wave row by row', async () => {
-			const [json] = await run({ operation: 'assess', text: 'many' }, () => shapes.assessMixedRows);
+			const [json] = await run({ operation: 'assess', text: 'many' }, () => ({
+				check_id: 'chk_mix',
+				verifier: 'fact',
+				status: 'completed',
+				result: 'incomplete',
+				findings: [
+					{
+						index: 0,
+						verifier: 'fact',
+						status: 'completed',
+						triage: 'ok',
+						statement: 'Fact A.',
+						verdict: 'Accurate',
+						confidence: 'high',
+					},
+					{
+						index: 1,
+						verifier: 'fact',
+						status: 'failed',
+						triage: 'not_checked',
+						statement: 'Hi',
+						failure: { code: 'no_checkable_claim', hint: 'Not checkable.' },
+					},
+					{
+						index: 2,
+						verifier: 'fact',
+						status: 'failed',
+						triage: 'not_checked',
+						statement: 'B',
+						failure: { code: 'upstream_unavailable', hint: 'Retry later.' },
+					},
+					{
+						index: 3,
+						verifier: 'fact',
+						status: 'failed',
+						triage: 'not_checked',
+						statement: 'C',
+						failure: { code: 'internal', hint: 'Retry later.' },
+					},
+				],
+			}));
 			expect(json.not_a_claim).toBe(false);
 			const rows = json.claims as IDataObject[];
 			expect(rows.map((r) => r.verdict)).toEqual(['True', 'Error', 'Error', 'Error']);
 			expect(rows.map((r) => r.passed)).toEqual([true, false, false, false]);
-			expect(rows.map((r) => r.error_code)).toEqual([null, 'no_claim', 'upstream_unavailable', 'framing_failed']);
+			expect(rows.map((r) => r.error_code)).toEqual([null, 'no_claim', 'upstream_unavailable', 'internal']);
 			expect(rows.map((r) => r.identified_claims)).toEqual([[], [], [], []]);
 			expect(rows[0].hint).toBeNull();
 			expect(rows.slice(1).every((r) => typeof r.hint === 'string' && r.hint.length > 0)).toBe(true);
 		});
 
 		it('maps a single checked claim', async () => {
-			const [json] = await run({ operation: 'assess', text: 'x' }, () => shapes.assessOneClaim);
+			const [json] = await run({ operation: 'assess', text: 'x' }, () => ({
+				check_id: 'chk_one',
+				verifier: 'fact',
+				status: 'completed',
+				result: 'clean',
+				findings: [
+					{
+						index: 0,
+						verifier: 'fact',
+						status: 'completed',
+						triage: 'ok',
+						statement: 'The registry reported 4,200 filings in 2024.',
+						verdict: 'Accurate',
+						confidence: 'high',
+					},
+				],
+			}));
 			expect(json.not_a_claim).toBe(false);
 			expect((json.claims as IDataObject[])[0]).toMatchObject({
 				claim: 'The registry reported 4,200 filings in 2024.',
