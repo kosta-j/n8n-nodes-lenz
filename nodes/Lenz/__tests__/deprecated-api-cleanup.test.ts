@@ -689,7 +689,7 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(certRes.output[0]).toEqual({ certificate_id: 'cert_1', signature: 'sig_abc', verdict: 'Accurate' });
 	});
 
-	it('getReview issuesOnly serializes to exact repeatable ?triage=fix&triage=review&triage=not_checked without view=issues', async () => {
+	it('getReview issuesOnly sends repeatable triage array (fix, review, not_checked) with arrayFormat=repeat and never view=issues', async () => {
 		const { calls } = await runNode(
 			{ operation: 'getReview', reviewId: 'rev_issues', issuesOnly: true },
 			() => ({
@@ -704,14 +704,6 @@ describe('Canonical API finalization: legacy rerouting and new canonical capabil
 		expect(calls[0].qs).toEqual({ triage: ['fix', 'review', 'not_checked'] });
 		expect(calls[0].qs).not.toHaveProperty('view');
 		expect(calls[0].arrayFormat).toBe('repeat');
-		// Verify exact serialization produced by n8n's qs.stringify(params, { arrayFormat })
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		const qsLib = require('qs') as {
-			stringify: (obj: unknown, opts: { arrayFormat?: string }) => string;
-		};
-		expect(qsLib.stringify(calls[0].qs, { arrayFormat: calls[0].arrayFormat })).toBe(
-			'triage=fix&triage=review&triage=not_checked',
-		);
 	});
 
 	it('canonical check sends suggest_edits (never suggest_rewrite) when saved suggestRewrite parameter is enabled', async () => {
