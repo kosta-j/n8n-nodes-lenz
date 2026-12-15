@@ -3529,6 +3529,41 @@ export class Lenz implements INodeType {
 			},
 			{
 				displayName: 'Filters',
+				name: 'reviewFilters',
+				type: 'collection',
+				placeholder: 'Add Filter',
+				default: {},
+				displayOptions: {
+					show: { operation: ['listReviews'] },
+				},
+				options: [
+					{
+						displayName: 'Created After',
+						name: 'createdAfter',
+						type: 'string',
+						default: '',
+						placeholder: '2026-10-01T00:00:00Z',
+						description: 'Only return reviews created at or after this ISO-8601 timestamp',
+					},
+					{
+						displayName: 'Status',
+						name: 'status',
+						type: 'options',
+						options: [
+							{ name: 'All', value: '' },
+							{ name: 'Cancelled', value: 'cancelled' },
+							{ name: 'Completed', value: 'completed' },
+							{ name: 'Failed', value: 'failed' },
+							{ name: 'Queued', value: 'queued' },
+							{ name: 'Running', value: 'running' },
+						],
+						default: '',
+						description: 'Filter reviews by run status',
+					},
+				],
+			},
+			{
+				displayName: 'Filters',
 				name: 'checkFilters',
 				type: 'collection',
 				placeholder: 'Add Filter',
@@ -4422,7 +4457,7 @@ export class Lenz implements INodeType {
 					const submitBody: IDataObject = {
 						verifier: 'fact',
 						items: [{ statement: claim }],
-						suggest_rewrite: true,
+						suggest_edits: true,
 					};
 					if (!waitForCompletion) {
 						submitBody.wait = false;
@@ -4604,7 +4639,7 @@ export class Lenz implements INodeType {
 							verifier: 'fact',
 							items: group.rows.map((r) => ({ statement: r.text })),
 							wait: false,
-							suggest_rewrite: true,
+							suggest_edits: true,
 						};
 						if (group.language) {
 							body.language = group.language;
@@ -4682,7 +4717,7 @@ export class Lenz implements INodeType {
 					}
 					const suggestRewrite = this.getNodeParameter('suggestRewrite', itemIndex, false) as boolean;
 					if (suggestRewrite) {
-						body.suggest_rewrite = true;
+						body.suggest_edits = true;
 					}
 					const accepted = await submitJob('/check', body, operation, itemIndex, 'check_id');
 					const checkId = (accepted.check_id as string) ?? '';
@@ -5149,12 +5184,16 @@ export class Lenz implements INodeType {
 							{ itemIndex },
 						);
 					}
-					const getReviewExtra =
+					const effectiveTriage =
 						uniqueTriage.length > 0
-							? { qs: { triage: uniqueTriage }, arrayFormat: 'repeat' as const }
+							? uniqueTriage
 							: issuesOnly
-								? { qs: { view: 'issues' } }
-								: undefined;
+								? ['fix', 'review', 'not_checked']
+								: [];
+					const getReviewExtra =
+						effectiveTriage.length > 0
+							? { qs: { triage: effectiveTriage }, arrayFormat: 'repeat' as const }
+							: undefined;
 					responseData = withPassed(
 						await lenzRequest(
 							'GET',
@@ -5168,13 +5207,19 @@ export class Lenz implements INodeType {
 					const limit = returnAll
 						? Number.POSITIVE_INFINITY
 						: (this.getNodeParameter('limit', itemIndex, 50) as number);
+					const filters = this.getNodeParameter('reviewFilters', itemIndex, {}) as IDataObject;
+					const extraQs: IDataObject = {};
+					const statusFilter = textOf(filters.status) ?? '';
+					if (statusFilter) extraQs.status = statusFilter;
+					const createdAfterFilter = textOf(filters.createdAfter) ?? '';
+					if (createdAfterFilter) extraQs.created_after = createdAfterFilter;
 
 					let page = 1;
 					let collected = 0;
 					const pageSize = returnAll ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, limit);
 					while (collected < limit) {
 						const response = await lenzRequest('GET', '/reviews', undefined, {
-							qs: { page, page_size: pageSize },
+							qs: { page, page_size: pageSize, ...extraQs },
 						});
 						const pageItems = (response.items ?? []) as IDataObject[];
 						for (const review of pageItems) {
@@ -5306,7 +5351,7 @@ export class Lenz implements INodeType {
 					}
 					const suggestRewrite = this.getNodeParameter('suggestRewrite', itemIndex, false) as boolean;
 					if (suggestRewrite) {
-						body.suggest_rewrite = true;
+						body.suggest_edits = true;
 					}
 					if (verifier !== 'citation') {
 						const sharedContext = readText('context', itemIndex, '') ?? '';
