@@ -21,7 +21,7 @@ export const BASE_URL = 'https://lenz.io/api/v1';
 // Identifies requests coming from this node so the Lenz backend can attribute
 // API usage to the n8n integration (via the User-Agent header). Keep the
 // version in sync with package.json on each release.
-const USER_AGENT = 'n8n-nodes-lenz/0.13.1';
+const USER_AGENT = 'n8n-nodes-lenz/0.14.0';
 
 // The Lenz API version every request asks for, in the `X-Lenz-API-Version`
 // header, on every node version. Lenz answers in the shape of the version a
