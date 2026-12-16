@@ -1,3 +1,11 @@
+### 0.14.0 (2026-12-16)
+
+### Features
+
+- Add `context` and `excludeSources` on Review Draft and `context` on Extract Claims (#123).
+- Route all operations onto canonical `/api/v1/` endpoints and add Checks, Certificates, and Review `verifiers` filter (#124).
+- Use repeatable `?triage=`, `suggest_edits`, and Review list filters (#125).
+
 ### 0.13.1 (2026-12-10)
 
 ### Features
