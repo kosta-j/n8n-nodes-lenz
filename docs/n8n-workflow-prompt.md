@@ -53,8 +53,8 @@ Generated from `n8n-nodes-lenz`. Do not hand-edit.
 |---|---|---|
 | `cancelReview` | Stop a running review and every check it is running. You pay only for what it delivered; the rest is refunded. A review that already finished is returned unchanged. | `reviewId`**\*** |
 | `exportReview` | Download an annotated Word document (.docx) with inline verification comments for a completed text or file review | `reviewId`**\***, `binaryPropertyName`**\*** |
-| `listReviews` | Retrieve the reviews stored in your Lenz account | `returnAll`, `limit`, `reviewFilters` |
 | `getReview` | Retrieve a review by its ID | `reviewId`**\***, `issuesOnly`, `triage` |
+| `listReviews` | Retrieve the reviews stored in your Lenz account | `returnAll`, `limit`, `reviewFilters` |
 | `reviewDraft` | Review a whole draft, URL, or uploaded file (.docx, .pdf, .png, .jpg, .webp, .mp3, .m4a, .wav, .ogg, .webm): find its statements and run the fact, citation, math, and logic checks on them (plus visual checks on .pdf and .docx files) | `inputSource`, `binaryPropertyName`**\*** *(when `inputSource: "binary"`)*, `startPage` *(when `inputSource: "binary"`)*, `endPage` *(when `inputSource: "binary"`)*, `draft`**\*** *(when `inputSource: "text"`)*, `waitForCompletion`, `reviewOptions`, `visibility`, `language`, `additionalFields` |
 
 ### `resource: "account"` — Account

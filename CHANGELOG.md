@@ -1,3 +1,10 @@
+### 0.14.1 (2026-12-17)
+
+### Fixes
+
+- No restricted imports in the scanned source: a test that read the node's source with `fs`, `path` and `__dirname` moved from `nodes/Lenz/__tests__/` to `test/source-ratchet.test.ts`, outside the tree n8n's community-package scanner checks. This is what n8n's verification rejected 0.14.0 for.
+- Shorter operation names where the resource already says what they act on, per n8n's UX guidelines: **Certificate** → *Get*, *Get Many*; **Check** → *Cancel*, *Delete*, *Get*, *Get Many*; **Review** → *Cancel*, *Export*, *Get*, *Get Many*; **Claim** (node versions 1.1–1.4) → *Extract*. Labels only: saved workflows keep working unchanged, and receipt and timeout output text is unchanged.
+
 ### 0.14.0 (2026-12-16)
 
 ### Features

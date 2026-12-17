@@ -21,7 +21,7 @@ export const BASE_URL = 'https://lenz.io/api/v1';
 // Identifies requests coming from this node so the Lenz backend can attribute
 // API usage to the n8n integration (via the User-Agent header). Keep the
 // version in sync with package.json on each release.
-const USER_AGENT = 'n8n-nodes-lenz/0.14.0';
+const USER_AGENT = 'n8n-nodes-lenz/0.14.1';
 
 // The Lenz API version every request asks for, in the `X-Lenz-API-Version`
 // header, on every node version. Lenz answers in the shape of the version a
@@ -642,7 +642,7 @@ function conflictMessageFor(error: unknown): { message: string; description: str
 		return {
 			message: 'Lenz: this verification belongs to a review, so it can only be stopped with the review.',
 			description:
-				'HTTP 409 (use_review_cancel). Nothing was cancelled. Use Cancel Review (Review resource) with ' +
+				'HTTP 409 (use_review_cancel). Nothing was cancelled. Use Cancel (Review resource) with ' +
 				(reviewId ? `review_id ${reviewId}` : "the review's ID") +
 				" instead: it stops every check the review is running, and you pay " +
 				'only for what it delivered.',
@@ -2209,13 +2209,13 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
-						name: 'Get Certificate',
+						name: 'Get',
 						value: 'getCertificate',
 						description: 'Download a signed JSON warranty certificate by its ID',
 						action: 'Get a warranty certificate',
 					},
 					{
-						name: 'Get Many Certificates',
+						name: 'Get Many',
 						value: 'listCertificates',
 						description: 'Retrieve the warranty certificates stored in your Lenz account',
 						action: 'Get many warranty certificates',
@@ -2233,7 +2233,7 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
-						name: 'Cancel Check',
+						name: 'Cancel',
 						value: 'cancelCheck',
 						description:
 							'Stop a running check. You pay only for the items it completed; the rest is refunded. A check that already finished is returned unchanged.',
@@ -2247,19 +2247,19 @@ export class Lenz implements INodeType {
 						action: 'Check statements',
 					},
 					{
-						name: 'Delete Check',
+						name: 'Delete',
 						value: 'deleteCheck',
 						description: 'Permanently delete a check and its stored statements and findings',
 						action: 'Delete a check',
 					},
 					{
-						name: 'Get Check',
+						name: 'Get',
 						value: 'getCheck',
 						description: 'Retrieve a check by its ID',
 						action: 'Get a check',
 					},
 					{
-						name: 'Get Many Checks',
+						name: 'Get Many',
 						value: 'listChecks',
 						description: 'Retrieve the checks stored in your Lenz account',
 						action: 'Get many checks',
@@ -2296,30 +2296,30 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
-						name: 'Cancel Review',
+						name: 'Cancel',
 						value: 'cancelReview',
 						description:
 							'Stop a running review and every check it is running. You pay only for what it delivered; the rest is refunded. A review that already finished is returned unchanged.',
 						action: 'Cancel a review',
 					},
 					{
-						name: 'Export Review',
+						name: 'Export',
 						value: 'exportReview',
 						description:
 							'Download an annotated Word document (.docx) with inline verification comments for a completed text or file review',
 						action: 'Export a completed review as a word document',
 					},
 					{
-						name: 'Get Many Reviews',
-						value: 'listReviews',
-						description: 'Retrieve the reviews stored in your Lenz account',
-						action: 'Get many reviews',
-					},
-					{
-						name: 'Get Review',
+						name: 'Get',
 						value: 'getReview',
 						description: 'Retrieve a review by its ID',
 						action: 'Get a review',
+					},
+					{
+						name: 'Get Many',
+						value: 'listReviews',
+						description: 'Retrieve the reviews stored in your Lenz account',
+						action: 'Get many reviews',
 					},
 					{
 						name: 'Review Draft',
@@ -2347,7 +2347,7 @@ export class Lenz implements INodeType {
 						action: 'Quickly assess text for factual claims',
 					},
 					{
-						name: 'Extract Claims',
+						name: 'Extract',
 						value: 'extract',
 						description:
 							'Pull verifiable claims out of text, an uploaded file (.docx, .pdf, .png, .jpg, .webp, .mp3, .m4a, .wav, .ogg, .webm), or a public web page, Google Doc, PDF, YouTube video, image, or audio URL. 1 check per call that returns at least one statement (a call that finds none, or is answered from the cache, costs nothing), capped at 1,000 calls per account per day, shared across your API keys (resets 00:00 UTC).',
@@ -2372,18 +2372,18 @@ export class Lenz implements INodeType {
 				},
 				options: [
 					{
-						name: 'Cancel Citation Check',
-						value: 'cancelCitationCheck',
-						description:
-							'Deprecated: use Cancel Check instead. Stop a running citation check. You pay only for the citations it checked; the rest is refunded. A check that already finished is returned unchanged.',
-						action: 'Cancel a citation check',
-					},
-					{
-						name: 'Cancel Review',
+						name: 'Cancel',
 						value: 'cancelReview',
 						description:
 							'Stop a running review and every check it is running. You pay only for what it delivered; the rest is refunded. A review that already finished is returned unchanged.',
 						action: 'Cancel a review',
+					},
+					{
+						name: 'Cancel Citation Check',
+						value: 'cancelCitationCheck',
+						description:
+							'Deprecated: use Cancel on the Check resource (node version 2) instead. Stop a running citation check. You pay only for the citations it checked; the rest is refunded. A check that already finished is returned unchanged.',
+						action: 'Cancel a citation check',
 					},
 					{
 						name: 'Check Citations',
@@ -2393,29 +2393,29 @@ export class Lenz implements INodeType {
 						action: 'Check citations',
 					},
 					{
-						name: 'Export Review',
+						name: 'Export',
 						value: 'exportReview',
 						description:
 							'Download an annotated Word document (.docx) with inline verification comments for a completed text or file review',
 						action: 'Export a completed review as a word document',
 					},
 					{
-						name: 'Get Citation Check',
-						value: 'getCitationCheck',
-						description: 'Deprecated: use Get Check instead. Retrieve a citation check by its ID.',
-						action: 'Get a citation check',
-					},
-					{
-						name: 'Get Many Reviews',
-						value: 'listReviews',
-						description: 'Retrieve the reviews stored in your Lenz account',
-						action: 'Get many reviews',
-					},
-					{
-						name: 'Get Review',
+						name: 'Get',
 						value: 'getReview',
 						description: 'Retrieve a review by its ID',
 						action: 'Get a review',
+					},
+					{
+						name: 'Get Citation Check',
+						value: 'getCitationCheck',
+						description: 'Deprecated: use Get on the Check resource (node version 2) instead. Retrieve a citation check by its ID.',
+						action: 'Get a citation check',
+					},
+					{
+						name: 'Get Many',
+						value: 'listReviews',
+						description: 'Retrieve the reviews stored in your Lenz account',
+						action: 'Get many reviews',
 					},
 					{
 						name: 'Review Draft',
@@ -2440,37 +2440,37 @@ export class Lenz implements INodeType {
 						name: 'Cancel',
 						value: 'cancelVerification',
 						description:
-							'Deprecated: use Cancel Check instead. Stop a submitted verification task that has not finished. A cancelled run is not charged; one that finished first is left as it is.',
+							'Deprecated: use Cancel on the Check resource (node version 2) instead. Stop a submitted verification task that has not finished. A cancelled run is not charged; one that finished first is left as it is.',
 						action: 'Cancel a verification task',
 					},
 					{
 						name: 'Delete',
 						value: 'deleteVerification',
-						description: 'Deprecated: use Delete Check instead. Permanently delete a stored check.',
+						description: 'Deprecated: use Delete on the Check resource (node version 2) instead. Permanently delete a stored check.',
 						action: 'Delete a stored verification',
 					},
 					{
 						name: 'Get',
 						value: 'getVerification',
-						description: 'Deprecated: use Get Check instead. Retrieve a stored verification report by its ID.',
+						description: 'Deprecated: use Get on the Check resource (node version 2) instead. Retrieve a stored verification report by its ID.',
 						action: 'Get a stored verification',
 					},
 					{
 						name: 'Get Many',
 						value: 'listVerifications',
-						description: 'Deprecated: use Get Many Checks instead. Retrieve the checks stored in your Lenz account.',
+						description: 'Deprecated: use Get Many on the Check resource (node version 2) instead. Retrieve the checks stored in your Lenz account.',
 						action: 'Get many verifications',
 					},
 					{
 						name: 'Get Status',
 						value: 'verifyStatus',
-						description: 'Deprecated: use Get Check instead. Poll a submitted verification task by its task ID.',
+						description: 'Deprecated: use Get on the Check resource (node version 2) instead. Poll a submitted verification task by its task ID.',
 						action: 'Get the status of a verification task',
 					},
 					{
 						name: 'List Related',
 						value: 'listRelated',
-						description: 'Deprecated: retired operation. Use Get Many Checks or Get Many Reviews instead.',
+						description: 'Deprecated: retired operation. Use Get Many on the Check resource (node version 2) or on the Review resource instead.',
 						action: 'List related verifications',
 					},
 					{
@@ -2760,7 +2760,7 @@ export class Lenz implements INodeType {
 				displayOptions: {
 					show: { operation: ['getCertificate'] },
 				},
-				description: 'The certificate_id from a Covered Verification fact finding or Get Many Certificates',
+				description: 'The certificate_id from a Covered Verification fact finding or Get Many (Certificate resource)',
 			},
 			{
 				displayName: 'Suggest Rewrite',
@@ -3269,7 +3269,7 @@ export class Lenz implements INodeType {
 					show: { operation: ['reviewDraft', 'checkCitations', 'check'] },
 				},
 				description:
-					'Whether to poll until it finishes. Turn off to return the ID immediately and collect the result later with Get Review / Get Check, or a webhook.',
+					'Whether to poll until it finishes. Turn off to return the ID immediately and collect the result later with Get on the Review or Check resource, or a webhook.',
 			},
 			{
 				// Node versions 1 to 1.4: the deprecated `escalate` policy, kept so a
@@ -4285,7 +4285,7 @@ export class Lenz implements INodeType {
 					: '';
 			return (
 				`Earlier items in this run were already accepted and charged: ${shown}${more}. ` +
-				'Some may have finished; fetch them by ID (Get Status, Get Review, Get Citation Check) rather than resubmitting.'
+				'Some may have finished; fetch them by ID (Get Status, Get on the Review resource, Get Citation Check) rather than resubmitting.'
 			);
 		};
 
@@ -4578,7 +4578,7 @@ export class Lenz implements INodeType {
 							`Cannot cancel a single claim from a multi-claim check (${checkId}).`,
 							{
 								itemIndex,
-								description: `Use Cancel Check (Check resource) with check_id ${checkId} to stop the entire batch check.`,
+								description: `Use Cancel (Check resource) with check_id ${checkId} to stop the entire batch check.`,
 							},
 						);
 					}
@@ -4912,7 +4912,7 @@ export class Lenz implements INodeType {
 							`Cannot delete a single claim from a multi-claim check (${checkId}).`,
 							{
 								itemIndex,
-								description: `Use Delete Check (Check resource) with check_id ${checkId} to delete the entire batch check.`,
+								description: `Use Delete (Check resource) with check_id ${checkId} to delete the entire batch check.`,
 							},
 						);
 					}
@@ -4962,7 +4962,7 @@ export class Lenz implements INodeType {
 						{
 							itemIndex,
 							description:
-								'The related verifications endpoint has been retired. Use Get Many Checks (Check resource) or Get Many Reviews (Review resource) to browse your stored runs.',
+								'The related verifications endpoint has been retired. Use Get Many (Check resource) or Get Many (Review resource) to browse your stored runs.',
 						},
 					);
 				} else if (operation === 'reviewDraft') {

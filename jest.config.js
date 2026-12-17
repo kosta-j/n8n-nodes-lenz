@@ -10,9 +10,16 @@ const path = require('node:path');
 // independent of where it was invoked from.
 const fromRoot = (glob) => path.join(__dirname, glob);
 
+// test/source-ratchet.test.ts asserts on the text of Lenz.node.ts. n8n's
+// community-package scanner rejects fs, path and __dirname in TypeScript
+// sources and ignores eslint-disable comments, so the test must not read the
+// file itself: the source is read here, once, and handed over as a global.
+const LENZ_NODE_SOURCE = require('node:fs').readFileSync(fromRoot('nodes/Lenz/Lenz.node.ts'), 'utf8');
+
 /** @type {import('jest').Config} */
 module.exports = {
 	preset: 'ts-jest',
+	globals: { LENZ_NODE_SOURCE },
 	testEnvironment: 'node',
 	testMatch: ['**/*.test.ts'],
 	// Confine the crawl to source. modulePathIgnorePatterns alone doesn't stop
@@ -23,7 +30,7 @@ module.exports = {
 	// It is local workflow tooling, and publish.yml gates releases on this
 	// `npm test` — routing it through here would let a broken developer hook
 	// block publication of the node. It has its own config and its own script.
-	roots: ['<rootDir>/nodes', '<rootDir>/credentials'],
+	roots: ['<rootDir>/nodes', '<rootDir>/credentials', '<rootDir>/test'],
 	testPathIgnorePatterns: ['/node_modules/', '/dist/'],
 	modulePathIgnorePatterns: ['<rootDir>/dist'],
 	// Coverage is NOT forced on here, and `npm test` does not pass --coverage
