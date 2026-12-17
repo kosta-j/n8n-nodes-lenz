@@ -6032,13 +6032,13 @@ describe('Cancel operations', () => {
 		expect(output[0].json).toMatchObject({ cancelled: false, status: 'completed', passed: true });
 	});
 
-	it('Cancel Verification on a review deep check names Cancel Review', async () => {
+	it('Cancel Verification on a review deep check names Cancel (Review resource)', async () => {
 		const ctx = createContext({ operation: 'cancelVerification', taskId: 'task_3' }, () => {
 			throw apiError(409, { code: 'use_review_cancel', detail: 'part of a review' });
 		});
 		const err = await new Lenz().execute.call(ctx.ctx).catch((e: Error) => e);
 		expect((err as Error).message).toMatch(/belongs to a review/);
-		expect((err as { description?: string }).description ?? '').toMatch(/Use Cancel Review/);
+		expect((err as { description?: string }).description ?? '').toMatch(/Use Cancel \(Review resource\)/);
 	});
 
 	it.each([
@@ -6190,7 +6190,7 @@ describe('Cancel operations', () => {
 		const json = output[0].json as IDataObject;
 		expect(json.status_code).toBe(409);
 		expect(json.code).toBe('use_review_cancel');
-		expect(String(json.error_description)).toMatch(/Use Cancel Review/);
+		expect(String(json.error_description)).toMatch(/Use Cancel \(Review resource\)/);
 	});
 
 	it('names the review to cancel when the use_review_cancel 409 carries its ID', async () => {

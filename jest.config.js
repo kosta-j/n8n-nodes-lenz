@@ -23,7 +23,7 @@ module.exports = {
 	// It is local workflow tooling, and publish.yml gates releases on this
 	// `npm test` — routing it through here would let a broken developer hook
 	// block publication of the node. It has its own config and its own script.
-	roots: ['<rootDir>/nodes', '<rootDir>/credentials'],
+	roots: ['<rootDir>/nodes', '<rootDir>/credentials', '<rootDir>/test'],
 	testPathIgnorePatterns: ['/node_modules/', '/dist/'],
 	modulePathIgnorePatterns: ['<rootDir>/dist'],
 	// Coverage is NOT forced on here, and `npm test` does not pass --coverage
