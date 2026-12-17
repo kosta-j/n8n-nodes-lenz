@@ -1,15 +1,17 @@
-/* eslint-disable @n8n/community-nodes/no-restricted-imports, @n8n/community-nodes/no-restricted-globals */
-// Source-scanning ratchet for Lenz.node.ts. It reads the node's source with
-// fs, which n8n's community-package scanner forbids anywhere under nodes/ or
-// credentials/ (tests included), so it lives here, outside the scanned tree.
-import * as fs from 'fs';
-import * as path from 'path';
-
+// Source-scanning ratchet for Lenz.node.ts. It needs the node's source text,
+// but n8n's community-package scanner rejects fs, path and __dirname in any
+// TypeScript file (eslint-disable comments do not exempt them), so
+// jest.config.js reads the file and passes it in as the LENZ_NODE_SOURCE global.
 import { Lenz } from '../nodes/Lenz/Lenz.node';
 
+declare const LENZ_NODE_SOURCE: string;
+
 describe('Phase 4: repo-local endpoint ratchet (targeting n8n 1.0)', () => {
-	const NODE_FILE = path.join(__dirname, '..', 'nodes', 'Lenz', 'Lenz.node.ts');
-	const src = fs.readFileSync(NODE_FILE, 'utf8');
+	const src = LENZ_NODE_SOURCE;
+
+	it('received the node source from jest.config.js', () => {
+		expect(src).toContain('export class Lenz implements INodeType');
+	});
 
 	// Explicit, enumerated allowlist of legacy operations targeting n8n 1.0 removal.
 	// Do NOT add new operations here.
