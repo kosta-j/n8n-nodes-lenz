@@ -1,3 +1,7 @@
+### 0.14.4 (2026-12-19)
+
+- Set `RELEASE_MODE=true` for `n8n-node prerelease` hook on pure npm OIDC publish.
+
 ### 0.14.3 (2026-12-19)
 
 - Publish with pure npm OIDC trusted publishing (no conflicting `setup-node` `.npmrc` placeholder token).

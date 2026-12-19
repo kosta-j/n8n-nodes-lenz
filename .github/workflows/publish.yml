@@ -133,7 +133,7 @@ jobs:
           fi
           npm run lint
           npm run build
-          npm publish --access public --provenance
+          RELEASE_MODE=true npm publish --access public --provenance
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
