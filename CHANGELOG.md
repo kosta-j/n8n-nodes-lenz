@@ -1,3 +1,7 @@
+### 0.14.3 (2026-12-19)
+
+- Publish with pure npm OIDC trusted publishing (no conflicting `setup-node` `.npmrc` placeholder token).
+
 ### 0.14.2 (2026-12-19)
 
 - Publish with OIDC trusted publishing fix (replaces unpublished `0.14.1` tag).
