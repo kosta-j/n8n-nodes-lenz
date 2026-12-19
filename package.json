@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-lenz",
-  "version": "0.14.4",
+  "version": "0.14.5",
   "description": "Check the facts, figures, and citations in your work with Lenz \u2014 sourced verdicts and reasoning inside your n8n workflows.",
   "license": "MIT",
   "homepage": "https://lenz.io/integrations/n8n",
