@@ -1,3 +1,7 @@
+### 0.14.5 (2026-12-19)
+
+- Release with refreshed npm OIDC Trusted Publisher binding (includes the `0.14.1` n8n Creator Portal fixes).
+
 ### 0.14.4 (2026-12-19)
 
 - Set `RELEASE_MODE=true` for `n8n-node prerelease` hook on pure npm OIDC publish.
