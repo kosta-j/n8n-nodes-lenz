@@ -67,6 +67,7 @@ on:
       # Matches 0.1.0, 1.2.3, 2.0.0-rc.1, etc.
       # See "TAG CONVENTION" above if you prefer tags with a "v" prefix.
       - '*.*.*'
+  workflow_dispatch: {}
 
 jobs:
   publish:
@@ -93,6 +94,7 @@ jobs:
           cache: 'npm'
 
       - name: Verify the tag matches package.json
+        if: github.event_name == 'push'
         # The trigger is any `*.*.*` tag on any commit, so without this a tag
         # publishes whatever that commit's package.json happens to say — under
         # the tag's name, which npm never checks. A mismatch means the version
@@ -133,12 +135,17 @@ jobs:
           fi
           npm run lint
           npm run build
-          RELEASE_MODE=true npm publish --access public --provenance
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RELEASE_MODE=true npm publish --dry-run --access public --provenance --loglevel verbose
+          else
+            RELEASE_MODE=true npm publish --access public --provenance --loglevel verbose
+          fi
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   notify:
     name: Discord notify
+    if: github.event_name == 'push'
     needs: publish
     runs-on: ubuntu-latest
     permissions:
