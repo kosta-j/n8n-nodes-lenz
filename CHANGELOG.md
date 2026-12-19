@@ -1,3 +1,7 @@
+### 0.14.2 (2026-12-19)
+
+- Publish with OIDC trusted publishing fix (replaces unpublished `0.14.1` tag).
+
 ### 0.14.1 (2026-12-17)
 
 ### Fixes
